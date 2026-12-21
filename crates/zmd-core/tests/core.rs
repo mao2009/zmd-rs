@@ -1272,6 +1272,35 @@ fn tighten_keeps_the_stricter_profile() {
     assert_eq!(merged, Limits::strict());
 }
 
+#[cfg(windows)]
+#[test]
+fn extraction_rejects_windows_reserved_names() {
+    let bytes = mixed_archive();
+    let dir = tempfile::tempdir().unwrap();
+    let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+    for name in [
+        "CON",
+        "NUL",
+        "aux.txt",
+        "trailing.",
+        "trailing ",
+        "stream:ads",
+    ] {
+        let err = extract_entry_to_path(
+            &mut archive,
+            "media/disc1.bin",
+            dir.path().join(name),
+            &ExtractOptions::default(),
+        )
+        .err()
+        .unwrap();
+        assert!(
+            matches!(err, ZmdError::UnsafeDestination { .. }),
+            "{name}: {err:?}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn extract_entry_rejects_symlink_parent_root() {

@@ -21,8 +21,9 @@ each direct dependency was chosen and what was verified.
 
 All 98 packages in the resolved graph use permissive licenses
 (MIT/Apache-2.0/Zlib/BSD/Unicode-3.0 style). No copyleft-only dependency is
-present. `cargo-deny` was not installed in this environment, so this is a
-manual review of `cargo metadata`, not an automated policy gate.
+present. `cargo deny check` (cargo-deny 0.22.3, `deny.toml`) passes:
+advisories ok, bans ok, licenses ok, sources ok. Six `zip` 2.6.1 advisories are
+ignored with documented mitigations in `docs/security.md`.
 
 ## zip crate evaluation
 
