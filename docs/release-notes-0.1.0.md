@@ -86,7 +86,7 @@ runtime verification.
 11. External ZIP interoperability - **yes**
 12. CLI - **yes**
 13. Minimal C ABI - **yes** (experimental)
-14. OpenDumper usage example - **yes** (`examples/opendumper.rs`, guide)
+14. OpenDumper usage example - **yes** (`crates/zmd-core/examples/opendumper.rs`, guide)
 15. Negative tests for hostile archives - **yes**
 16. Required quality gates - **yes** (with environment substitutions documented)
 17. Independent review - **pending / see PR**

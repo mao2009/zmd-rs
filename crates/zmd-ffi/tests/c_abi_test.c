@@ -65,6 +65,15 @@ int main(int argc, char **argv) {
     }
     printf("read:    %" PRIdPTR " bytes\n", n);
 
+    /* Zero-length read with a NULL buffer must be a safe no-op. */
+    if (zmd_entry_read(entry, NULL, 0) != 0) {
+        fail("zero-length read");
+    }
+    /* Negative SEEK_SET must be rejected, not clamped. */
+    if (zmd_entry_seek(entry, -5, 0) != -1) {
+        fail("negative SEEK_SET accepted");
+    }
+
     if (size > 4096) {
         if (zmd_entry_seek(entry, 4096, 0) != 4096) {
             fail("zmd_entry_seek");

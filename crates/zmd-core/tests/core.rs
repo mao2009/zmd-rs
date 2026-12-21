@@ -489,3 +489,47 @@ fn companion_references_resolve_relative_to_referring_entry() {
         "relative companion was not canonicalized: {files:?}"
     );
 }
+
+#[test]
+fn relative_entry_reference_in_files_is_accepted() {
+    let cue = b"FILE \"disc.bin\" BINARY\n";
+    let bin = sample_bytes(1024);
+    let m = manifest(vec![Media {
+        files: vec!["disc.cue".into(), "disc.bin".into()],
+        ..media("disc1", "media/d/disc.cue", "bin-cue")
+    }]);
+    let bytes = build(
+        m,
+        &[
+            ("media/d/disc.cue", cue, EntryRole::Companion),
+            ("media/d/disc.bin", &bin, EntryRole::Companion),
+        ],
+    );
+    let archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+    let files = &archive.manifest().media[0].files;
+    assert!(files.contains(&"media/d/disc.cue".to_string()), "{files:?}");
+    assert!(files.contains(&"media/d/disc.bin".to_string()), "{files:?}");
+}
+
+#[test]
+fn extraction_detects_store_crc_corruption() {
+    let data = sample_bytes(50_000);
+    let bytes = build(
+        manifest(vec![media("disc1", "media/disc1.bin", "iso")]),
+        &[("media/disc1.bin", &data, EntryRole::Media)],
+    );
+    let mut corrupted = bytes;
+    // Find a run of the deterministic payload and flip a byte in the stored data.
+    let needle = &data[1000..1024];
+    let pos = corrupted
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .unwrap();
+    corrupted[pos + 3] ^= 0xff;
+    let mut archive = ZmdArchive::from_source(Cursor::new(corrupted), Limits::default()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let err = extract_all(&mut archive, dir.path(), &ExtractOptions::default())
+        .err()
+        .unwrap();
+    assert!(matches!(err, ZmdError::Integrity { .. }), "{err:?}");
+}

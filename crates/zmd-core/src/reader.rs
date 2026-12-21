@@ -357,11 +357,21 @@ impl<R: Read + Seek> ZmdArchive<R> {
     }
 
     /// Read the whole entry into `out`, returning the number of bytes written.
+    ///
+    /// CRC32 is computed while copying and compared with the central
+    /// directory. A mismatch is an [`ZmdError::Integrity`] error, so extraction
+    /// never silently writes corrupted STORE data (the ZIP layer already
+    /// checks DEFLATE entries).
     pub fn extract_entry(&mut self, name: &str, out: &mut impl Write) -> Result<u64> {
         let limits = self.limits.clone();
+        let expected_crc = self
+            .entry_info(name)
+            .ok_or_else(|| ZmdError::EntryNotFound(name.to_string()))?
+            .crc32;
         let mut reader = self.open_entry(name)?;
         let mut buf = vec![0u8; 256 * 1024];
         let mut total = 0u64;
+        let mut crc = crc32fast::Hasher::new();
         loop {
             let n = reader.read(&mut buf).map_err(io_to_zmd)?;
             if n == 0 {
@@ -372,7 +382,15 @@ impl<R: Read + Seek> ZmdArchive<R> {
                 limit: u64::MAX,
             })?;
             limits.check_total(total)?;
+            crc.update(&buf[..n]);
             out.write_all(&buf[..n])?;
+        }
+        let actual = crc.finalize();
+        if actual != expected_crc {
+            return Err(ZmdError::Integrity {
+                name: name.to_string(),
+                detail: format!("CRC32 mismatch: expected {expected_crc:08x}, got {actual:08x}"),
+            });
         }
         Ok(total)
     }
@@ -391,10 +409,18 @@ impl<R: Read + Seek> ZmdArchive<R> {
         Ok(n)
     }
 
-    /// Read the entry at `offset` into a freshly allocated buffer of
+    /// Read the entry at `offset` into a freshly allocated buffer of at most
     /// `length` bytes (clamped at the end of the entry).
+    ///
+    /// The allocation is clamped before it happens, so a huge `length` from an
+    /// untrusted header cannot trigger an OOM abort.
     pub fn read_range(&mut self, name: &str, offset: u64, length: usize) -> Result<Vec<u8>> {
-        let mut buf = vec![0u8; length];
+        let info = self
+            .entry_info(name)
+            .ok_or_else(|| ZmdError::EntryNotFound(name.to_string()))?;
+        let available = info.size.saturating_sub(offset);
+        let want = length.min(usize::try_from(available).unwrap_or(usize::MAX));
+        let mut buf = vec![0u8; want];
         let n = self.read_at(name, offset, &mut buf)?;
         buf.truncate(n);
         Ok(buf)

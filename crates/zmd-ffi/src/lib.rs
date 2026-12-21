@@ -175,9 +175,12 @@ pub extern "C" fn zmd_version_string() -> *const c_char {
 /// Specification version implemented by this library (borrowed string).
 #[no_mangle]
 pub extern "C" fn zmd_spec_version_string() -> *const c_char {
-    static VERSION: &str = concat!("0.1.0-draft", "\0");
-    let _ = SUPPORTED_SPEC_VERSION;
-    VERSION.as_ptr() as *const c_char
+    static VERSION: std::sync::OnceLock<CString> = std::sync::OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            CString::new(SUPPORTED_SPEC_VERSION).unwrap_or_else(|_| CString::new("").unwrap())
+        })
+        .as_ptr()
 }
 
 /// Free a string returned by this library.
@@ -277,8 +280,13 @@ fn with_archive<T>(
 }
 
 /// Return the manifest as a JSON string. Free with `zmd_string_free`.
+///
+/// # Safety
+/// `archive` must be NULL or a live archive handle.
 #[no_mangle]
-pub extern "C" fn zmd_archive_manifest_json(archive: *const ZmdArchiveHandle) -> *mut c_char {
+pub unsafe extern "C" fn zmd_archive_manifest_json(
+    archive: *const ZmdArchiveHandle,
+) -> *mut c_char {
     let result = catch_unwind(AssertUnwindSafe(|| {
         with_archive(archive, |a| a.manifest_json.clone().into_raw())
             .unwrap_or(std::ptr::null_mut())
@@ -290,8 +298,11 @@ pub extern "C" fn zmd_archive_manifest_json(archive: *const ZmdArchiveHandle) ->
 }
 
 /// Return probe information as a JSON string. Free with `zmd_string_free`.
+///
+/// # Safety
+/// `archive` must be NULL or a live archive handle.
 #[no_mangle]
-pub extern "C" fn zmd_archive_probe_json(archive: *const ZmdArchiveHandle) -> *mut c_char {
+pub unsafe extern "C" fn zmd_archive_probe_json(archive: *const ZmdArchiveHandle) -> *mut c_char {
     let result = catch_unwind(AssertUnwindSafe(|| {
         with_archive(archive, |a| a.probe_json.clone().into_raw()).unwrap_or(std::ptr::null_mut())
     }));
@@ -302,8 +313,13 @@ pub extern "C" fn zmd_archive_probe_json(archive: *const ZmdArchiveHandle) -> *m
 }
 
 /// Return all entry names as a JSON array string. Free with `zmd_string_free`.
+///
+/// # Safety
+/// `archive` must be NULL or a live archive handle.
 #[no_mangle]
-pub extern "C" fn zmd_archive_entry_names_json(archive: *const ZmdArchiveHandle) -> *mut c_char {
+pub unsafe extern "C" fn zmd_archive_entry_names_json(
+    archive: *const ZmdArchiveHandle,
+) -> *mut c_char {
     let result = catch_unwind(AssertUnwindSafe(|| {
         with_archive(archive, |a| a.entry_names_json.clone().into_raw())
             .unwrap_or(std::ptr::null_mut())
@@ -315,8 +331,11 @@ pub extern "C" fn zmd_archive_entry_names_json(archive: *const ZmdArchiveHandle)
 }
 
 /// Number of media objects, or 0 when `archive` is NULL.
+///
+/// # Safety
+/// `archive` must be NULL or a live archive handle.
 #[no_mangle]
-pub extern "C" fn zmd_archive_media_count(archive: *const ZmdArchiveHandle) -> usize {
+pub unsafe extern "C" fn zmd_archive_media_count(archive: *const ZmdArchiveHandle) -> usize {
     let result = catch_unwind(AssertUnwindSafe(|| {
         with_archive(archive, |a| a.media_json.len()).unwrap_or(0)
     }));
@@ -328,8 +347,11 @@ pub extern "C" fn zmd_archive_media_count(archive: *const ZmdArchiveHandle) -> u
 
 /// Return one media object as JSON, or NULL on error.
 /// Free with `zmd_string_free`.
+///
+/// # Safety
+/// `archive` must be NULL or a live archive handle.
 #[no_mangle]
-pub extern "C" fn zmd_archive_media_json(
+pub unsafe extern "C" fn zmd_archive_media_json(
     archive: *const ZmdArchiveHandle,
     index: usize,
 ) -> *mut c_char {
@@ -516,7 +538,13 @@ pub unsafe extern "C" fn zmd_entry_seek(
             return -1;
         }
         let pos = match whence {
-            libc::SEEK_SET => SeekFrom::Start(offset.max(0) as u64),
+            libc::SEEK_SET => {
+                if offset < 0 {
+                    set_error(ZmdStatus::InvalidArgument, "negative SEEK_SET offset");
+                    return -1;
+                }
+                SeekFrom::Start(offset as u64)
+            }
             libc::SEEK_CUR => SeekFrom::Current(offset),
             libc::SEEK_END => SeekFrom::End(offset),
             _ => {

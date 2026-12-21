@@ -18,7 +18,7 @@ Status values:
 | --- | ---: | ---: | ---: | ---: | ---: |
 | MUST / MUST NOT | 30 | 30 | 0 | 0 | 0 |
 | SHOULD | 7 | 5 | 1 | 0 | 1 (N/A) |
-| MAY | 6 | 5 | 1 | 0 | 0 |
+| MAY | 6 | 4 | 1 | 0 | 1 (N/A) |
 
 The MUST rows are implemented. The draft itself is experimental and several
 areas are explicitly open; see the `SPEC_UNDEFINED` rows. This is not a claim
@@ -29,7 +29,7 @@ of conformance to a ratified ZMD 1.0.
 | ID | § | Requirement | Status | Evidence |
 | --- | --- | --- | --- | --- |
 | M01 | 3 | Archive is a valid single-volume ZIP or ZIP64 archive. | IMPLEMENTED | `zip_audit::audit`; interop tests with Python `zipfile` and `unzip`. |
-| M02 | 3 | Readers support ZIP64. | IMPLEMENTED | ZIP64 EOCD/extra parsing; forced-ZIP64 tests; >4 GiB entry/offset test. |
+| M02 | 3 | Readers support ZIP64. | IMPLEMENTED | ZIP64 EOCD/extra parsing; forced-ZIP64 tests (CI); the >4 GiB entry/offset test is `#[ignore]` and must be run explicitly. |
 | M03 | 3 | Media entries, including companion files, use STORE. | IMPLEMENTED | Reader rejects DEFLATE media; writer forces STORE; `negative_media_deflated`. |
 | M04 | 3 | Encryption and split archives are prohibited. | IMPLEMENTED | Audit rejects encrypted flags, multi-disk EOCD, ZIP64 disk numbers. |
 | M05 | 3 | Ordinary ZIP tools can recover original entry bytes. | IMPLEMENTED | `tests/interop/run.sh`: Python `zipfile` and Info-ZIP `unzip -t`; SHA/byte comparisons. |
@@ -47,7 +47,7 @@ of conformance to a ratified ZMD 1.0.
 | M17 | 4 | `entry` names an existing stored file. | IMPLEMENTED | Reference validation + STORE check in reader/writer. |
 | M18 | 4 | When `files` is present it includes `entry` and all required internal companion files. | IMPLEMENTED | `Manifest::validate`; all listed companion files must exist. |
 | M19 | 5 | Multiple discs remain separate logical media and are not implicitly concatenated. | IMPLEMENTED | Each media is a separate manifest object and archive entry; no concatenating API. |
-| M20 | 5 | Companion references resolve within the archive relative to the referring file, without escaping. | IMPLEMENTED | `resolve_reference` + `canonicalize_references`; `..` escape rejected. |
+| M20 | 5 | Companion references resolve within the archive relative to the referring file, without escaping. | IMPLEMENTED | `resolve_reference` + `canonicalize_references`; exact root-relative name wins, otherwise the referring-file-relative form is used; `..` escape rejected. |
 | M21 | 6 | All declared entry references exist. | IMPLEMENTED | `Manifest::validate_references` in reader, writer and editor. |
 | M22 | 7 | Reader exposes metadata and media enumeration without reading entire media. | IMPLEMENTED | `probe`, `manifest`, `entries`; `random_access_does_not_read_the_whole_media`. |
 | M23 | 7 | Reader exposes bounded random access to STORE entries. | IMPLEMENTED | `EntryReader` / `DirectEntry` (`Read + Seek`); seek bounds tested. |

@@ -210,8 +210,7 @@ fn exit_code(err: &ZmdError) -> u8 {
         ZmdError::Integrity { .. } => 3,
         ZmdError::UnsafePath { .. }
         | ZmdError::WouldOverwrite(_)
-        | ZmdError::UnsafeDestination { .. }
-        | ZmdError::EntryNotSeekable(_) => 4,
+        | ZmdError::UnsafeDestination { .. } => 4,
         _ => 1,
     }
 }

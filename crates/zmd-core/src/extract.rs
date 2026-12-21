@@ -68,19 +68,19 @@ pub fn extract_all<R: Read + Seek>(
     fs::create_dir_all(dest)?;
     let root = fs::canonicalize(dest)?;
 
-    let entries: Vec<(String, bool, u64)> = archive
+    let entries: Vec<(String, bool, u64, u64)> = archive
         .entries()
         .iter()
         .filter(|e| options.include_manifest || e.name != crate::MANIFEST_ENTRY)
-        .map(|e| (e.name.clone(), e.is_dir, e.size))
+        .map(|e| (e.name.clone(), e.is_dir, e.size, e.compressed_size))
         .collect();
 
     // Reject case/normalization collisions before writing anything: on a
     // case-insensitive filesystem two entries would silently overwrite.
     let file_names: Vec<&str> = entries
         .iter()
-        .filter(|(_, dir, _)| !dir)
-        .map(|(n, _, _)| n.as_str())
+        .filter(|(_, dir, _, _)| !dir)
+        .map(|(n, _, _, _)| n.as_str())
         .collect();
     let mut strict_limits = options.limits.clone();
     strict_limits.reject_case_collisions = true;
@@ -94,7 +94,7 @@ pub fn extract_all<R: Read + Seek>(
 
     let mut report = ExtractReport::default();
     let mut total = 0u64;
-    for (name, is_dir, _size) in entries {
+    for (name, is_dir, _size, compressed) in entries {
         let target = safe_target(&root, &name)?;
         if is_dir {
             ensure_directory_chain(&root, &target)?;
@@ -122,6 +122,7 @@ pub fn extract_all<R: Read + Seek>(
 
         let mut temp = tempfile::NamedTempFile::new_in(parent)?;
         let written = archive.extract_entry(&name, temp.as_file_mut())?;
+        options.limits.check_ratio(compressed, written)?;
         total = total.checked_add(written).ok_or(ZmdError::LimitExceeded {
             what: "total uncompressed bytes",
             limit: u64::MAX,
@@ -174,8 +175,13 @@ pub fn extract_entry<R: Read + Seek>(
             return Err(ZmdError::WouldOverwrite(target.display().to_string()));
         }
     }
+    let compressed = archive
+        .entry_info(name)
+        .ok_or_else(|| ZmdError::EntryNotFound(name.to_string()))?
+        .compressed_size;
     let mut temp = tempfile::NamedTempFile::new_in(target.parent().unwrap())?;
     let written = archive.extract_entry(name, temp.as_file_mut())?;
+    options.limits.check_ratio(compressed, written)?;
     options.limits.check_total(written)?;
     temp.as_file_mut().sync_all()?;
     let persisted = if options.overwrite {

@@ -25,6 +25,14 @@ the Japanese text is resolved in favour of the English text.
 A 0.1.0 product release does **not** mean that the ZMD specification has been
 ratified. zmd-rs makes no claim of conformance to a final ZMD 1.0.
 
+## Implementation policy for ambiguous references
+
+The draft's example uses archive-root-relative companion names while §5 says
+companions resolve relative to the referring file. zmd-rs accepts both: an
+exact root-relative name wins; otherwise the reference is resolved against the
+directory of the referring entry and must stay inside the archive. This
+precedence is an implementation policy pending zmd-spec issue #4.
+
 ## How the baseline is used
 
 - Every MUST/MUST NOT/SHOULD/MAY in the English text is tracked in

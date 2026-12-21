@@ -308,11 +308,19 @@ impl Manifest {
                     )));
                 }
             }
-            if !media.files.is_empty() && !media.files.iter().any(|f| f == &media.entry) {
-                return Err(ZmdError::Manifest(format!(
-                    "media {:?} has a files list that does not include its entry {:?}",
-                    media.id, media.entry
-                )));
+            if !media.files.is_empty() {
+                let includes_entry = media.files.iter().any(|f| {
+                    f == &media.entry
+                        || crate::path::resolve_reference(&media.entry, f)
+                            .map(|resolved| resolved == media.entry)
+                            .unwrap_or(false)
+                });
+                if !includes_entry {
+                    return Err(ZmdError::Manifest(format!(
+                        "media {:?} has a files list that does not include its entry {:?}",
+                        media.id, media.entry
+                    )));
+                }
             }
         }
 
