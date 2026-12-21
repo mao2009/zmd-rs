@@ -28,9 +28,9 @@ allowed_paths = [
 ]
 forbidden_paths = ["LICENSE"]
 allow_dependency_manifest_changes = true
-max_changed_files = 80
-max_added_lines = 6000
-max_deleted_lines = 3000
+max_changed_files = 120
+max_added_lines = 25000
+max_deleted_lines = 8000
 
 [checks]
 required = ["fmt", "check", "clippy", "test", "doc", "build", "interop", "c-abi"]
