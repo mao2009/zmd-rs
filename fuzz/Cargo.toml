@@ -1,0 +1,26 @@
+[package]
+name = "zmd-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+zmd-core = { path = "../crates/zmd-core" }
+
+[[bin]]
+name = "open_archive"
+path = "fuzz_targets/open_archive.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "manifest"
+path = "fuzz_targets/manifest.rs"
+test = false
+doc = false
+
+[workspace]

@@ -1,0 +1,266 @@
+//! Small benchmark harness for ZMD access patterns.
+//!
+//! Usage:
+//!   cargo run --release -p zmd-core --example bench -- [media_mb] [discs]
+//!
+//! It measures archive open/probe, sequential and random STORE reads against a
+//! direct-file baseline, and reports process RSS on Linux. Results are meant to
+//! be recorded in docs/performance.md together with the machine and OS cache
+//! state; they are not a formal benchmark suite.
+
+use std::fs::File;
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::time::{Duration, Instant};
+
+use zmd_core::manifest::{Game, Manifest, Media};
+use zmd_core::writer::{ArchiveWriter, EntryRole, WriteOptions};
+use zmd_core::ZmdArchive;
+
+fn rss_kb() -> Option<(u64, u64)> {
+    let text = std::fs::read_to_string("/proc/self/status").ok()?;
+    let mut current = None;
+    let mut peak = None;
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("VmRSS:") {
+            current = v.split_whitespace().next().and_then(|n| n.parse().ok());
+        } else if let Some(v) = line.strip_prefix("VmHWM:") {
+            peak = v.split_whitespace().next().and_then(|n| n.parse().ok());
+        }
+    }
+    Some((current?, peak?))
+}
+
+fn synthetic(len: usize, seed: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len);
+    let mut state = seed | 1;
+    for _ in 0..len {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        out.push(state as u8);
+    }
+    out
+}
+
+fn make_media(id: &str, entry: &str) -> Media {
+    Media {
+        id: id.into(),
+        media_type: "optical-disc".into(),
+        format: "bin-cue".into(),
+        entry: entry.into(),
+        files: vec![],
+        sequence: None,
+        label: None,
+        role: None,
+        extra: Default::default(),
+    }
+}
+
+fn throughput(bytes: u64, elapsed: Duration) -> f64 {
+    bytes as f64 / elapsed.as_secs_f64() / (1024.0 * 1024.0)
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args().skip(1);
+    let media_mb: u64 = args.next().map(|s| s.parse()).transpose()?.unwrap_or(64);
+    let discs: usize = args.next().map(|s| s.parse()).transpose()?.unwrap_or(1);
+    let media_len = (media_mb * 1024 * 1024) as usize;
+
+    let dir = tempfile::tempdir()?;
+    let archive_path = dir.path().join("bench.zmd");
+    let mut titles = std::collections::BTreeMap::new();
+    titles.insert("en".to_string(), "Bench".to_string());
+    let mut media = Vec::new();
+    let mut paths = Vec::new();
+    for i in 0..discs {
+        let name = format!("media/disc{}.bin", i + 1);
+        let path = dir.path().join(format!("disc{}.bin", i + 1));
+        let mut file = File::create(&path)?;
+        let chunk = synthetic(1024 * 1024, i as u64 + 1);
+        for _ in 0..media_mb {
+            file.write_all(&chunk)?;
+        }
+        file.sync_all()?;
+        media.push(make_media(&format!("disc{}", i + 1), &name));
+        paths.push((name, path));
+    }
+    let manifest = Manifest {
+        format: "ZMD".into(),
+        version: "0.1.0-draft".into(),
+        game: Game {
+            platform: "ps1".into(),
+            titles,
+            alternative_titles: Default::default(),
+            regions: vec![],
+            languages: vec![],
+            release_date: None,
+            developers: vec![],
+            publishers: vec![],
+            genres: vec![],
+            descriptions: Default::default(),
+            product_codes: vec![],
+            players: None,
+            ratings: vec![],
+            external_ids: Default::default(),
+            extra: Default::default(),
+        },
+        media,
+        manuals: vec![],
+        assets: vec![],
+        documents: vec![],
+        dependencies: vec![],
+        extensions: Default::default(),
+        extra: Default::default(),
+    };
+
+    let create_start = Instant::now();
+    let mut writer = ArchiveWriter::create(
+        &archive_path,
+        manifest,
+        WriteOptions {
+            overwrite: true,
+            ..WriteOptions::default()
+        },
+    )?;
+    for (name, path) in &paths {
+        writer.add_file(name, path, EntryRole::Media)?;
+    }
+    let report = writer.finish()?;
+    let create_elapsed = create_start.elapsed();
+
+    let (rss_before, peak_before) = rss_kb().unwrap_or((0, 0));
+    let open_start = Instant::now();
+    let mut archive = ZmdArchive::open(&archive_path)?;
+    let open_elapsed = open_start.elapsed();
+    let probe_start = Instant::now();
+    let probe = archive.probe();
+    let probe_elapsed = probe_start.elapsed();
+    let manifest_start = Instant::now();
+    let _ = std::hint::black_box(&archive.manifest().media);
+    let manifest_elapsed = manifest_start.elapsed();
+    let (rss_open, peak_open) = rss_kb().unwrap_or((0, 0));
+
+    println!("machine: {}", std::env::consts::ARCH);
+    println!("media: {} MiB x {} disc(s)", media_mb, discs);
+    println!("archive: {} bytes", std::fs::metadata(&archive_path)?.len());
+    println!("create: {:?}", create_elapsed);
+    println!("open: {:?}", open_elapsed);
+    println!(
+        "probe: {:?} ({} media, platform {})",
+        probe_elapsed, probe.media_count, probe.platform
+    );
+    println!("manifest access: {:?}", manifest_elapsed);
+
+    // Sequential baseline and ZMD read, best of 3 (page cache warm).
+    let mut buf = vec![0u8; 256 * 1024];
+    let direct_path = paths[0].1.clone();
+    let mut best_direct = Duration::MAX;
+    let mut best_zmd = Duration::MAX;
+    let mut total = 0u64;
+    for _ in 0..3 {
+        let mut direct = BufReader::new(File::open(&direct_path)?);
+        let start = Instant::now();
+        let mut n_total = 0u64;
+        loop {
+            let n = direct.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            n_total += n as u64;
+        }
+        best_direct = best_direct.min(start.elapsed());
+        total = n_total;
+
+        let entry_name = &paths[0].0;
+        let start = Instant::now();
+        let mut reader = archive.open_entry(entry_name)?;
+        let mut z_total = 0u64;
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            z_total += n as u64;
+        }
+        drop(reader);
+        best_zmd = best_zmd.min(start.elapsed());
+        assert_eq!(z_total, total);
+    }
+    println!(
+        "direct sequential: {} MiB in {:?} ({:.1} MiB/s)",
+        total / (1024 * 1024),
+        best_direct,
+        throughput(total, best_direct)
+    );
+    println!(
+        "zmd sequential:    {} MiB in {:?} ({:.1} MiB/s, {:.1}% of direct)",
+        total / (1024 * 1024),
+        best_zmd,
+        throughput(total, best_zmd),
+        throughput(total, best_zmd) / throughput(total, best_direct) * 100.0
+    );
+
+    // Random reads of common emulator sizes.
+    let entry_name = &paths[0].0;
+    let sizes = [2048usize, 2352, 4096, 64 * 1024, 1024 * 1024];
+    let len = media_len as u64;
+    let mut state = 0x1234_5678_9abc_def0u64;
+    for size in sizes {
+        let count = if size >= 1024 * 1024 { 64 } else { 2048 };
+        let mut offsets = Vec::with_capacity(count);
+        for _ in 0..count {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            offsets.push(if len > size as u64 {
+                state % (len - size as u64)
+            } else {
+                0
+            });
+        }
+        let mut buf = vec![0u8; size];
+
+        let start = Instant::now();
+        let mut direct = File::open(&direct_path)?;
+        for off in &offsets {
+            direct.seek(SeekFrom::Start(*off))?;
+            direct.read_exact(&mut buf)?;
+        }
+        let direct_elapsed = start.elapsed();
+
+        let start = Instant::now();
+        for off in &offsets {
+            archive.read_at(entry_name, *off, &mut buf)?;
+        }
+        let zmd_elapsed = start.elapsed();
+
+        // Persistent handle: seek + read on one open entry (recommended for
+        // emulator sector access).
+        let start = Instant::now();
+        let mut handle = archive.open_entry(entry_name)?;
+        for off in &offsets {
+            handle.seek(SeekFrom::Start(*off))?;
+            handle.read_exact(&mut buf)?;
+        }
+        drop(handle);
+        let handle_elapsed = start.elapsed();
+        println!(
+            "random {:>7} B x {:4}: direct {:?}, zmd read_at {:?} ({:.1}%), persistent {:?} ({:.1}%)",
+            size,
+            count,
+            direct_elapsed,
+            zmd_elapsed,
+            direct_elapsed.as_secs_f64() / zmd_elapsed.as_secs_f64() * 100.0,
+            handle_elapsed,
+            direct_elapsed.as_secs_f64() / handle_elapsed.as_secs_f64() * 100.0
+        );
+    }
+
+    let (rss_after, peak_after) = rss_kb().unwrap_or((0, 0));
+    println!(
+        "RSS KiB: before {} (peak {}), after open {} (peak {}), after reads {} (peak {})",
+        rss_before, peak_before, rss_open, peak_open, rss_after, peak_after
+    );
+    println!("entries written: {}", report.entries.len());
+    Ok(())
+}

@@ -1,0 +1,73 @@
+# Known limitations and unverified items
+
+Items marked **unverified** are not reported as passed. They are environment
+limits or open specification questions, not hidden failures.
+
+## Specification still open (not implementation bugs)
+
+- No official JSON Schema for the manifest exists. zmd-rs validates the fields
+  the draft defines and preserves unknown optional data. The internal rules are
+  not an official schema.
+- Media type, media format and platform identifiers are provisional open
+  strings. zmd-rs does not claim consumer support for any of them.
+- SHA-256 digest storage in the manifest is not defined. zmd-rs computes and
+  reports digests but does not add a field to the manifest.
+- Required-extension negotiation is unresolved. Unknown extensions are
+  preserved and ignored.
+- Formal conformance profiles are pending. zmd-rs distinguishes Archive,
+  Reader, Writer, Validator and Media Consumer responsibilities in
+  `docs/conformance.md` but claims no formal profile.
+- ZIP header consistency and path normalization rules are explicitly left open.
+  zmd-rs enforces its own audit (local/central agreement, no overlap, UTF-8,
+  no special files) and detects NFC / ASCII case-fold collisions. Full Unicode
+  case folding is not implemented.
+- Performance targets are not specified. The numbers in `docs/performance.md`
+  are engineering measurements, not a standard.
+
+## Implementation limits
+
+- **Non-seekable input** is not accepted by the direct-access reader. The draft
+  places it outside the direct-access guarantee. A streaming-only extract mode
+  is not implemented.
+- **No in-place editing.** `add`/`remove`/`update` rebuild the archive. This is
+  allowed by the draft and is the safe default, but it needs temporary space
+  equal to the new archive and re-reads kept entries.
+- **DEFLATE entries are streaming only.** Seeking a compressed entry returns
+  `Unsupported`.
+- **STORE random access does not verify CRC32.** `verify` does. This is
+  documented in the API and not implied.
+- **Manifest formatting is not preserved.** Editors preserve unknown fields
+  and values but re-serialize the JSON (key order for typed fields and
+  whitespace may change).
+- **Extraction rejects case/NFC collisions** even though the draft only says
+  writers SHOULD avoid them. This is a safety policy for case-insensitive
+  filesystems.
+- **Directory entries** in a ZIP are tolerated by the audit, but they are not
+  usable as manifest references and extraction creates them as directories.
+- **C ABI is experimental** and has no options struct; it uses default limits.
+- **MCP server** is not part of v0.1.0.
+
+## Unverified / blocked by environment
+
+- **Android runtime** (NDK link, device, emulator): only
+  `aarch64-linux-android` `cargo check` was performed. See
+  [`platforms.md`](platforms.md).
+- **Windows and macOS runtime**: only cross-target `cargo check`. Path
+  semantics, case-insensitive filesystems, FFI linkage and rename-over-open
+  behaviour are unverified.
+- **Real PS1 media / CHD with PCSX ReARMed or RetroArch**: no real media,
+  BIOS or emulator environment was available. All media tests use synthetic
+  data and are labelled as such.
+- **Formal fuzzing**: no nightly toolchain was available for `cargo-fuzz`.
+  Property tests, hostile handcrafted ZIPs and negative tests are present;
+  `fuzz/` contains targets for future runs.
+- **Analyzer gate**: the Owner's analyzer-rs tools are not installed in this
+  environment. `clippy -D warnings`, `cargo doc`, cross-target checks and the
+  test suite were used instead.
+- **Exhaustive third-party ZIP tool matrix**: interoperability was checked with
+  Python `zipfile`, Info-ZIP `unzip`/`zipinfo` and 7-Zip was not exercised.
+
+## Deliberately out of scope
+
+CHD decoding, ISO filesystem parsing, media conversion, emulation, disc
+swapping, PDF/image rendering, network metadata, GUI and game-specific logic.
