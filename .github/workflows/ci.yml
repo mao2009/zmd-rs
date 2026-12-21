@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  quality:
+    name: Quality gates (Linux)
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo check --workspace --all-targets --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --all-targets --locked
+      - run: cargo test --workspace --doc --locked
+      - run: cargo doc --workspace --no-deps --locked
+      - run: cargo build --workspace --release --locked
+
+  interop:
+    name: External ZIP interoperability
+    runs-on: ubuntu-latest
+    needs: quality
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y unzip
+      - run: tests/interop/run.sh
+
+  analyzers:
+    name: analyzer-rs gates
+    runs-on: ubuntu-latest
+    needs: quality
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The analyzers are not published to crates.io yet; build them from
+      # their official repositories at reviewed commits.
+      - run: cargo install --git https://github.com/mao2009/architecture-analyzer-rs --rev 4c65ae541db95631809e9e754f1ac204b2d58915 cargo-architecture --locked
+      - run: cargo install --git https://github.com/mao2009/documentation-analyzer-rs --rev 18b329e8ae0bfa9b5d035e8e0f72d9d3b87181db documentation-analyzer-cli --locked
+      - run: cargo install --git https://github.com/mao2009/quality-scope-analyzer-rs --rev 71428a27ff336781ad162f43c5a117c87c4f0582 quality-scope-cli --locked
+      - run: cargo architecture --manifest-path Cargo.toml --contract architecture.contract.json check
+      - run: documentation-analyzer validate-contract --root .
+      - run: documentation-analyzer check --root . --contract documentation.contract.json
+      - run: quality-scope --contract quality-scope.toml check --base origin/${{ github.base_ref || 'main' }} --head HEAD
+
+  windows:
+    name: Windows runtime tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --all-targets --locked
+
+  cross-check:
+    name: Cross-target cargo check
+    runs-on: ubuntu-latest
+    needs: quality
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-pc-windows-gnu
+          - x86_64-apple-darwin
+          - aarch64-linux-android
+          - i686-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --all-targets --target ${{ matrix.target }}

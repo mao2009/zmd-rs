@@ -1,0 +1,72 @@
+# Dependencies and OSS selection
+
+`Cargo.lock` is authoritative for exact versions. This document records why
+each direct dependency was chosen and what was verified.
+
+## Direct dependencies
+
+| Crate | Version | License | Used by | Purpose |
+| --- | --- | --- | --- | --- |
+| `zip` | 2.6.1 | MIT | zmd-core | ZIP/ZIP64 parsing, CRC32, STORE/DEFLATE, seekable STORE view |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 | all | Manifest model derive |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 | all | Manifest JSON, JSON CLI output |
+| `thiserror` | 2.0.21 | MIT OR Apache-2.0 | zmd-core | Structured error enum |
+| `sha2` | 0.10.9 | MIT OR Apache-2.0 | zmd-core | SHA-256 digests |
+| `crc32fast` | 1.5.6 | MIT OR Apache-2.0 | zmd-core | Independent CRC32 in tests/verification |
+| `tempfile` | 3.27.0 | MIT OR Apache-2.0 | zmd-core | Atomic temp files for writer/editor/extraction |
+| `unicode-normalization` | 0.1.26 | MIT OR Apache-2.0 | zmd-core | NFC collision detection |
+| `clap` | 4.6.10 | MIT OR Apache-2.0 | zmd-cli | CLI parsing/help/version |
+| `libc` | 0.2.192 | MIT OR Apache-2.0 | zmd-ffi | `SEEK_*` constants |
+| `proptest` | 1.12.0 (dev) | MIT OR Apache-2.0 | zmd-core | Property-based tests |
+
+All 98 packages in the resolved graph use permissive licenses
+(MIT/Apache-2.0/Zlib/BSD/Unicode-3.0 style). No copyleft-only dependency is
+present. `cargo deny check` (cargo-deny 0.22.3, `deny.toml`) passes:
+advisories ok, bans ok, licenses ok, sources ok. Six `zip` 2.6.1 advisories are
+ignored with documented mitigations in `docs/security.md`.
+
+## zip crate evaluation
+
+Configuration: `default-features = false, features = ["deflate"]`. This avoids
+unused crypto/extra codecs and reduces attack surface. The trade-off is that
+only STORE and DEFLATE are readable, which is exactly what ZMD allows.
+
+| Capability | Finding | How zmd-rs handles it |
+| --- | --- | --- |
+| STORE data start | `ZipFile::data_start()` returns the absolute data offset; `ZipArchive::by_index_seek` returns a `ZipFileSeek` with a `SeekableTake`. | Used for bounded random access. |
+| ZIP64 | Read and write supported (EOCD64, ZIP64 extra fields, forced ZIP64). | Verified with forced ZIP64 and a >4 GiB entry/archive. |
+| >4 GiB offsets | 64-bit offsets throughout. | >4 GiB test reads across the 4 GiB boundary. |
+| Entry boundaries | `SeekableTake` caps reads at the entry length; seeks clamp. | `EntryReader` validates seek targets itself instead of relying on clamping. |
+| CRC32 | Verified when a `ZipFile` stream reaches EOF; raw seek view does not verify. | `verify` and extraction compute CRC32. |
+| Declared uncompressed size | **Not enforced** by `zip` 2.6.1: `Crc32Reader` checks the CRC only, and the decompressor is not bounded by the central-directory size. | `EntryReader` rejects over-production, under-production at EOF, and reports the mismatch. Tested by patching local/central sizes. |
+| Incomplete DEFLATE stream | The flate2 decompressor returns an error when the stream ends prematurely. | Error propagated; tested by shrinking the compressed size. |
+| Duplicate entries | The central directory is stored in an `IndexMap` and duplicates are silently replaced. | Independent `zip_audit` rejects duplicates before the `zip` parse. |
+| Local vs central consistency | Both are parsed, but not every field is compared. | `zip_audit` compares name, flags, method, CRC and sizes (ZIP64 aware). |
+| Malformed ZIP resistance | Errors are returned for most malformed structures. | Audit adds range/overlap/offset checks; hostile structures are tested. |
+| Encrypted entries | Exposed via `ZipFile::encrypted()` and flags. | Reader and audit reject them. |
+| Data descriptor | Supported (flag bit 3). | Audit allows it and uses central sizes; the writer does not emit one. |
+| STORE random access | `by_index_seek` explicitly supports `CompressionMethod::Stored` only. | Used; DEFLATE handles are streaming. |
+| UTF-8 names | `name()` returns a `&str`; the writer writes UTF-8 names. | Audit additionally requires the raw name bytes to be valid UTF-8. |
+
+Why not a newer major version of `zip`: 2.6.1 provides every required capability
+and is pinned by `Cargo.lock`; upgrading is a normal maintenance task, not a
+v0.1.0 requirement. Why not implement ZIP ourselves: reimplementing ZIP/ZIP64
+would violate the OSS-reuse principle and add risk; the audit only validates
+structures, it does not duplicate decompression.
+
+## Alternatives considered
+
+- **`zip` vs manual ZIP reader/writer**: `zip` chosen; see above.
+- **`serde_json` vs another JSON parser**: `serde_json` is the ecosystem
+  default; its duplicate-key behaviour is handled by the strict pre-pass.
+- **`clap` vs hand-written CLI**: `clap` provides help/version/subcommand
+  handling and consistent errors.
+- **`criterion`**: considered for benchmarks; the v0.1.0 harness is a small
+  deterministic example (`examples/bench.rs`) that also reports RSS, which
+  criterion does not. Criterion remains an option for later work.
+- **`cargo-fuzz`**: adopted for the six targets in `fuzz/`; 15-minute runs
+  are recorded in `docs/fuzzing.md`.
+- **`jsonschema`**: no official ZMD schema exists to validate against, so the
+  crate was not adopted. Internal typed validation is used instead.
+- **`cbindgen`**: the C header is small and hand-maintained to keep the
+  experimental ABI explicit; cbindgen can be added if the ABI grows.

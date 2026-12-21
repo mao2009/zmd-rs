@@ -1,0 +1,60 @@
+schema_version = 1
+
+[issue]
+id = "1"
+repository = "mao2009/zmd-rs"
+url = "https://github.com/mao2009/zmd-rs/issues/1"
+
+[change]
+allowed_paths = [
+  "crates/**",
+  "docs/**",
+  "tests/**",
+  "examples/**",
+  "scripts/**",
+  "fuzz/**",
+  ".github/**",
+  "Cargo.toml",
+  "Cargo.lock",
+  "README.md",
+  "README.ja.md",
+  "CHANGELOG.md",
+  "CONTRIBUTING.md",
+  "SECURITY.md",
+  "architecture.contract.json",
+  "documentation.contract.json",
+  "quality-scope.toml",
+  "deny.toml",
+  ".gitignore",
+]
+forbidden_paths = ["LICENSE"]
+allow_dependency_manifest_changes = true
+max_changed_files = 120
+max_added_lines = 25000
+max_deleted_lines = 8000
+
+[checks]
+required = [
+  "fmt",
+  "check",
+  "clippy",
+  "test",
+  "doc",
+  "build",
+  "interop",
+  "c-abi",
+  "msrv",
+  "fuzzing",
+  "security-audit",
+  "perf",
+  "mem",
+  "analyzer",
+  "cross-target",
+  "package",
+]
+
+[convergence]
+require_approval = false
+
+[approval]
+required = false
