@@ -279,6 +279,7 @@ fn extraction_writes_only_inside_destination() {
 }
 
 #[test]
+#[cfg(unix)]
 fn extraction_refuses_symlink_parent() {
     let data = sample_bytes(100);
     let bytes = build(
@@ -290,7 +291,6 @@ fn extraction_refuses_symlink_parent() {
     std::fs::create_dir(&outside).unwrap();
     let dest = dir.path().join("dest");
     std::fs::create_dir(&dest).unwrap();
-    #[cfg(unix)]
     std::os::unix::fs::symlink(&outside, dest.join("media")).unwrap();
     let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
     let result = extract_all(&mut archive, &dest, &ExtractOptions::default());
