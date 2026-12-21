@@ -40,7 +40,11 @@ First reference implementation of the ZMD `0.1.0-draft` specification.
     the archive limits.
   - `ZmdWriter::add_entry_with_method` (and the `ArchiveWriter` wrapper) to
     preserve a non-media entry's compression when rebuilding.
-  - `Limits::max_read_range_bytes` and `Limits::tighten`.
+  - `Limits::max_read_range_bytes` and `Limits::tighten`. Per-operation
+    limits can only tighten the archive limits, including the cumulative
+    extraction total.
+  - `EditOptions::allow_orphan_references` was removed: orphaned references
+    are always rejected (the writer already rejected them).
   - The C ABI derives entry handles from the audited file descriptor with
     positioned I/O, so they survive renames, path replacement, cwd changes and
     archive close, while keeping independent cursors.

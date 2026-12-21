@@ -1182,3 +1182,92 @@ fn extraction_rejects_file_directory_conflicts() {
         .unwrap();
     assert!(matches!(err, ZmdError::UnsafeDestination { .. }), "{err:?}");
 }
+
+#[test]
+fn open_entry_limits_cannot_loosen_archive_limits() {
+    let docs = b"open path limits ".repeat(100_000);
+    let mut writer = ZmdWriter::new(
+        Cursor::new(Vec::new()),
+        manifest(vec![media("disc1", "media/disc1.bin", "iso")]),
+        WriteOptions {
+            compress_non_media: true,
+            ..WriteOptions::default()
+        },
+    )
+    .unwrap();
+    writer
+        .add_entry("media/disc1.bin", &b"small"[..], Some(5), EntryRole::Media)
+        .unwrap();
+    writer
+        .add_entry(
+            "docs/big.txt",
+            docs.as_slice(),
+            Some(docs.len() as u64),
+            EntryRole::Document,
+        )
+        .unwrap();
+    let (_, sink) = writer.finish().unwrap();
+
+    let mut archive = ZmdArchive::from_source(
+        Cursor::new(sink.into_inner()),
+        Limits {
+            max_entry_uncompressed: Some(1024),
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    let mut reader = archive
+        .open_entry_with_limits("docs/big.txt", Limits::default())
+        .unwrap();
+    let mut out = Vec::new();
+    assert!(reader.read_to_end(&mut out).is_err());
+}
+
+#[test]
+fn extraction_cumulative_total_respects_archive_limits() {
+    let a = vec![1u8; 1000];
+    let b = vec![2u8; 1000];
+    let m = manifest(vec![
+        media("disc1", "media/a.bin", "iso"),
+        media("disc2", "media/b.bin", "iso"),
+    ]);
+    let mut writer = ZmdWriter::new(Cursor::new(Vec::new()), m, WriteOptions::default()).unwrap();
+    writer
+        .add_entry("media/a.bin", a.as_slice(), Some(1000), EntryRole::Media)
+        .unwrap();
+    writer
+        .add_entry("media/b.bin", b.as_slice(), Some(1000), EntryRole::Media)
+        .unwrap();
+    let (_, sink) = writer.finish().unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("out");
+    let mut archive = ZmdArchive::from_source(
+        Cursor::new(sink.into_inner()),
+        Limits {
+            max_total_uncompressed: Some(1500),
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    // The per-operation profile is looser, but the archive's 1500-byte total
+    // still applies across entries.
+    let options = ExtractOptions {
+        include_manifest: false,
+        ..ExtractOptions::default()
+    };
+    let err = extract_all(&mut archive, &dest, &options).err().unwrap();
+    assert!(matches!(err, ZmdError::LimitExceeded { .. }), "{err:?}");
+    assert!(dest.join("media/a.bin").exists());
+    assert!(!dest.join("media/b.bin").exists());
+}
+
+#[test]
+fn tighten_keeps_the_stricter_profile() {
+    let mut merged = Limits::strict();
+    merged.tighten(&Limits::default());
+    assert_eq!(merged, Limits::strict());
+    let mut merged = Limits::default();
+    merged.tighten(&Limits::strict());
+    assert_eq!(merged, Limits::strict());
+}

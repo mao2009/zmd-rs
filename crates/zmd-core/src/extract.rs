@@ -82,6 +82,10 @@ pub fn extract_all<R: Read + Seek>(
     }
     fs::create_dir_all(dest)?;
     let root = fs::canonicalize(dest)?;
+    // The per-operation profile may only tighten the archive profile, and the
+    // archive profile governs the cumulative total across entries as well.
+    let mut effective_limits = archive.limits().clone();
+    effective_limits.tighten(&options.limits);
 
     let entries: Vec<(String, bool, u64, u64)> = archive
         .entries()
@@ -112,13 +116,16 @@ pub fn extract_all<R: Read + Seek>(
 
     let mut report = ExtractReport::default();
     let mut total = 0u64;
-    for (name, is_dir, _size, compressed) in entries {
+    for (name, is_dir, size, compressed) in entries {
         let target = safe_target(&root, &name)?;
         if is_dir {
             ensure_directory_chain(&root, &target)?;
             report.directories.push(target);
             continue;
         }
+        // Fail before creating a temporary file if the declared size would
+        // exceed the cumulative limit.
+        effective_limits.check_total_add(total, size)?;
         ensure_parent_chain(&root, &target)?;
         let parent = target.parent().ok_or_else(|| ZmdError::UnsafeDestination {
             path: target.display().to_string(),
@@ -142,12 +149,12 @@ pub fn extract_all<R: Read + Seek>(
         let written = archive
             .extract_entry_with_limits(&name, temp.as_file_mut(), &options.limits)
             .map_err(|e| map_extract_error(e, &name))?;
-        options.limits.check_ratio(compressed, written)?;
+        effective_limits.check_ratio(compressed, written)?;
         total = total.checked_add(written).ok_or(ZmdError::LimitExceeded {
             what: "total uncompressed bytes",
             limit: u64::MAX,
         })?;
-        options.limits.check_total(total)?;
+        effective_limits.check_total(total)?;
         temp.as_file_mut().sync_all()?;
         let persisted = if options.overwrite {
             temp.persist(&target)
