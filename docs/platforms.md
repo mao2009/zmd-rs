@@ -14,7 +14,7 @@ below were **compile-checked only** in this environment.
 Commands used:
 
 ```sh
-rustup target add x86_64-pc-windows-gnu x86_64-apple-darwin aarch64-linux-android
+rustup target add x86_64-pc-windows-gnu x86_64-apple-darwin aarch64-linux-android i686-unknown-linux-gnu
 cargo check --workspace --all-targets --target <target>
 ```
 

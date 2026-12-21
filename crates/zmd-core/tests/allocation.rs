@@ -96,8 +96,14 @@ fn huge_read_range_is_rejected_without_huge_allocation() {
         )
         .unwrap();
     let (_, sink) = writer.finish().unwrap();
-    let mut archive =
-        ZmdArchive::from_source(Cursor::new(sink.into_inner()), Limits::default()).unwrap();
+    let mut archive = ZmdArchive::from_source(
+        Cursor::new(sink.into_inner()),
+        Limits {
+            max_read_range_bytes: 1024,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
 
     MAX_ALLOC.store(0, Ordering::SeqCst);
     let err = archive

@@ -57,9 +57,9 @@ limits or open specification questions, not hidden failures.
 - **`read_range` has a configurable ceiling.** `Limits::max_read_range_bytes`
   (default 64 MiB) bounds one allocation. `read_at`/`DirectEntry` with a
   caller-provided buffer are the unbounded fast paths.
-- **Windows reserved names.** `CON`, `NUL`, `AUX`, and trailing dots/spaces are
-  not filtered from entry names. Windows runtime is unverified; extraction on
-  Windows needs this hardening before it can be supported.
+- **Windows reserved names.** `CON`, `NUL`, `AUX`, trailing dots/spaces and
+  alternate data stream syntax are rejected by extraction code compiled for
+  Windows. Windows runtime is still unverified.
 
 ## Unverified / blocked by environment
 
@@ -72,12 +72,13 @@ limits or open specification questions, not hidden failures.
 - **Real PS1 media / CHD with PCSX ReARMed or RetroArch**: no real media,
   BIOS or emulator environment was available. All media tests use synthetic
   data and are labelled as such.
-- **Formal fuzzing**: no nightly toolchain was available for `cargo-fuzz`.
-  Property tests, hostile handcrafted ZIPs and negative tests are present;
-  `fuzz/` contains targets for future runs.
-- **Analyzer gate**: the Owner's analyzer-rs tools are not installed in this
-  environment. `clippy -D warnings`, `cargo doc`, cross-target checks and the
-  test suite were used instead.
+- **Fuzzing**: three libFuzzer targets ran for 15 minutes each with 0
+  crashes (see [`fuzzing.md`](fuzzing.md)). This is bounded evidence, not proof
+  of absence; longer runs remain useful.
+- **Analyzer coverage**: the analyzer-rs gates run (see
+  [`analyzers.md`](analyzers.md)), but architecture analysis is incomplete for
+  macro-generated and cfg-gated code (AA-RS-008), and there is no runtime gate
+  for Windows/macOS/Android.
 - **Exhaustive third-party ZIP tool matrix**: interoperability was checked with
   Python `zipfile`, Info-ZIP `unzip`/`zipinfo` and 7-Zip was not exercised.
 

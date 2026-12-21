@@ -95,6 +95,34 @@ impl Limits {
         Ok(())
     }
 
+    /// Tighten these limits with another set: the stricter value wins for
+    /// every cap, and collision rejection is enabled if either set enables it.
+    ///
+    /// Used when a caller supplies per-operation limits so that they can never
+    /// loosen the limits the archive was opened with.
+    pub fn tighten(&mut self, other: &Limits) {
+        fn min_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+            match (a, b) {
+                (Some(x), Some(y)) => Some(x.min(y)),
+                (Some(x), None) | (None, Some(x)) => Some(x),
+                (None, None) => None,
+            }
+        }
+        self.max_manifest_bytes = self.max_manifest_bytes.min(other.max_manifest_bytes);
+        self.max_entries = self.max_entries.min(other.max_entries);
+        self.max_json_depth = self.max_json_depth.min(other.max_json_depth);
+        self.max_name_bytes = self.max_name_bytes.min(other.max_name_bytes);
+        self.max_total_uncompressed =
+            min_opt(self.max_total_uncompressed, other.max_total_uncompressed);
+        self.max_entry_uncompressed =
+            min_opt(self.max_entry_uncompressed, other.max_entry_uncompressed);
+        self.max_compression_ratio =
+            min_opt(self.max_compression_ratio, other.max_compression_ratio);
+        self.max_read_range_bytes = self.max_read_range_bytes.min(other.max_read_range_bytes);
+        self.reject_normalization_collisions |= other.reject_normalization_collisions;
+        self.reject_case_collisions |= other.reject_case_collisions;
+    }
+
     /// Check a declared size before reading: entry cap and compression ratio.
     pub fn check_declared(&self, compressed: u64, declared: u64) -> crate::Result<()> {
         self.check_ratio(compressed, declared)

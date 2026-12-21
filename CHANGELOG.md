@@ -27,12 +27,20 @@ First reference implementation of the ZMD `0.1.0-draft` specification.
   - CRC32 and SHA-256 verification.
   - Configurable resource limits (`Limits::default`, `Limits::strict`),
     including a per-call `read_range` allocation cap.
-  - Extraction enforces declared size, compression ratio and cumulative
-    output before writing each chunk, verifies CRC32 and the declared size,
+  - Extraction enforces declared size, compression ratio and per-entry
+    cumulative output before writing each chunk, verifies CRC32 and the
+    declared size,
     and keeps existing targets intact on failure.
-  - `ZmdArchive::validate_manifest` re-runs the same conformance checks as
-    opening an archive (references, directory references, STORE requirement)
-    after `manifest_mut`.
+  - `ZmdArchive::validate_manifest(&mut self)` re-runs the same conformance
+    checks as opening an archive (references, directory references, STORE
+    requirement) after `manifest_mut`. This is a source-breaking signature
+    change from `&self`.
+  - `ZmdArchive::open_entry_with_limits` and
+    `ZmdArchive::extract_entry_with_limits`; supplied limits can only tighten
+    the archive limits.
+  - `ZmdWriter::add_entry_with_method` (and the `ArchiveWriter` wrapper) to
+    preserve a non-media entry's compression when rebuilding.
+  - `Limits::max_read_range_bytes` and `Limits::tighten`.
   - The C ABI derives entry handles from the audited file descriptor with
     positioned I/O, so they survive renames, path replacement, cwd changes and
     archive close, while keeping independent cursors.

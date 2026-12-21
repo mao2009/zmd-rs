@@ -70,8 +70,10 @@ Analysis:
 - `read_at` pays for opening the entry on every call. It is intended for sparse
   lookups and alternating between entries, not hot loops.
 - Large reads are memory-bandwidth bound.
-- No consistent regression versus the pre-fix measurements (persistent ranges
-  were roughly 72-120% before; now roughly 77-160% with the same noise).
+- No consistent regression versus the pre-fix measurements (persistent values
+  were 85.6-105.0% before; now 76.7-159.6%). The spread is dominated by
+  page-cache and scheduler noise, so the two runs are not directly comparable
+  per cell.
 
 ## C ABI entry path after CR-04
 
@@ -79,7 +81,7 @@ Analysis:
 `zmd_entry_seek` + `zmd_entry_read` and compares them with `seek` + `read` on a
 plain file descriptor:
 
-| Run | C ABI (positioned I/O) | Direct seek+read | Ratio |
+| Run | C ABI (positioned I/O) | Direct seek+read | Direct / C ABI |
 | --- | ---: | ---: | ---: |
 | 1 | 116.9 ms | 182.5 ms | 156.1% |
 | 2 | 122.6 ms | 170.5 ms | 139.0% |
@@ -130,7 +132,7 @@ Deterministic checks:
 | Memory independent of media size | PASS (RSS delta ~52-136 KiB) |
 | Sequential STORE ≥ 90% of direct | PASS (96.4-107.4%) |
 | Random access difference minimized | PASS with persistent handle; `read_at` is documented as a convenience API |
-| No CR-04 regression | PASS (positioned I/O 139-156% of seek+read baseline) |
+| No CR-04 regression | PASS (C ABI 1.39-1.56x the baseline throughput, i.e. 64-72% of its time) |
 
 ## Not measured
 

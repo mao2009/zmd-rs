@@ -4,16 +4,18 @@ Targets for `cargo-fuzz`:
 
 - `open_archive` - arbitrary bytes through the full archive reader.
 - `manifest` - arbitrary UTF-8 through the strict manifest parser.
+- `manifest_paths` - entry-name validation, reference resolution and collision
+  detection.
 
-They require a nightly toolchain and `cargo-fuzz`, which were not available in
-the v0.1.0 development environment, so **no fuzzing run is claimed**. The
-regular test suite uses property tests (`crates/zmd-core/tests/property.rs`) and
-handcrafted hostile ZIPs (`crates/zmd-core/tests/security.rs`) instead.
+Three 15-minute runs with 0 crashes are recorded in
+[`../docs/fuzzing.md`](../docs/fuzzing.md). That is bounded evidence, not proof
+of absence.
 
-To run later:
+To run:
 
 ```sh
 cargo install cargo-fuzz
 cargo +nightly fuzz run open_archive
 cargo +nightly fuzz run manifest
+cargo +nightly fuzz run manifest_paths
 ```

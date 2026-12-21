@@ -46,8 +46,6 @@ enum Change {
 pub struct EditOptions {
     /// Writer options (overwrite is forced to true for the target itself).
     pub write: WriteOptions,
-    /// Keep the archive usable if the edit would orphan a manifest reference.
-    pub allow_orphan_references: bool,
 }
 
 impl Default for EditOptions {
@@ -57,7 +55,6 @@ impl Default for EditOptions {
                 overwrite: true,
                 ..WriteOptions::default()
             },
-            allow_orphan_references: false,
         }
     }
 }
@@ -215,12 +212,10 @@ impl ArchiveEditor {
             .collect();
         final_names.extend(added_names.iter().cloned());
 
-        if !self.options.allow_orphan_references {
-            manifest.canonicalize_references(final_names.iter().map(|s| s.as_str()))?;
-            manifest
-                .validate_references(final_names.iter().map(|s| s.as_str()))
-                .map_err(|e| ZmdError::Manifest(format!("edit would break a reference: {e}")))?;
-        }
+        manifest.canonicalize_references(final_names.iter().map(|s| s.as_str()))?;
+        manifest
+            .validate_references(final_names.iter().map(|s| s.as_str()))
+            .map_err(|e| ZmdError::Manifest(format!("edit would break a reference: {e}")))?;
 
         // A manifest change may turn an existing DEFLATE entry into media or
         // a companion. Reject that unless the entry is replaced/added in the

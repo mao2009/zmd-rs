@@ -127,8 +127,9 @@ encryption, unsupported methods, local/central mismatch, overlapping ranges,
 entry-count mismatch, CRC corruption, symlink-parent extraction and bounded
 seeks. See `crates/zmd-core/tests/security.rs`.
 
-Not covered by automated tests in this environment: adversarial fuzzing with
-libFuzzer (no nightly toolchain), Windows/macOS path semantics at runtime.
+Not covered: unbounded fuzzing (three 15-minute libFuzzer runs with 0 crashes
+are recorded in `docs/fuzzing.md`), and Windows/macOS/Android path semantics at
+runtime.
 
 ## Reporting vulnerabilities
 

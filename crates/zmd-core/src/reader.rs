@@ -344,6 +344,9 @@ impl<R: Read + Seek> ZmdArchive<R> {
                 reason: "directory entry".into(),
             });
         }
+        // Caller limits may only tighten the archive limits.
+        let mut effective = self.limits.clone();
+        effective.tighten(&limits);
         let inner = match info.method {
             Method::Stored => EntryReaderInner::Stored(StoredEntry {
                 inner: self.zip.by_index_seek(info.index)?,
@@ -355,7 +358,7 @@ impl<R: Read + Seek> ZmdArchive<R> {
             len: info.size,
             compressed: info.compressed_size,
             method: info.method,
-            limits,
+            limits: effective,
             produced: 0,
             inner,
         })
@@ -395,9 +398,11 @@ impl<R: Read + Seek> ZmdArchive<R> {
                 reason: "directory entry".into(),
             });
         }
-        limits.check_declared(info.compressed_size, info.size)?;
+        let mut effective = self.limits.clone();
+        effective.tighten(limits);
+        effective.check_declared(info.compressed_size, info.size)?;
         let expected_crc = info.crc32;
-        let mut reader = self.open_entry_with_limits(name, limits.clone())?;
+        let mut reader = self.open_entry_with_limits(name, effective.clone())?;
         let mut buf = vec![0u8; 256 * 1024];
         let mut total = 0u64;
         let mut crc = crc32fast::Hasher::new();
@@ -407,7 +412,7 @@ impl<R: Read + Seek> ZmdArchive<R> {
                 break;
             }
             // Check before writing: the chunk stays in memory on failure.
-            total = limits.check_total_add(total, n as u64)?;
+            total = effective.check_total_add(total, n as u64)?;
             crc.update(&buf[..n]);
             out.write_all(&buf[..n])?;
         }
@@ -444,8 +449,10 @@ impl<R: Read + Seek> ZmdArchive<R> {
     /// Read the entry at `offset` into a freshly allocated buffer of at most
     /// `length` bytes (clamped at the end of the entry).
     ///
-    /// The allocation is clamped before it happens, so a huge `length` from an
-    /// untrusted header cannot trigger an OOM abort.
+    /// The allocation is clamped to the remaining entry size before it
+    /// happens, and the clamped size is checked against
+    /// [`Limits::max_read_range_bytes`]. A huge `length` near EOF therefore
+    /// returns the remaining bytes instead of failing.
     pub fn read_range(&mut self, name: &str, offset: u64, length: usize) -> Result<Vec<u8>> {
         let info = self
             .entry_info(name)
@@ -469,13 +476,13 @@ impl<R: Read + Seek> ZmdArchive<R> {
         }
         let available = info.size - offset;
         let max = usize::try_from(self.limits.max_read_range_bytes).unwrap_or(usize::MAX);
-        if length > max {
+        let want = length.min(usize::try_from(available).unwrap_or(usize::MAX));
+        if want > max {
             return Err(ZmdError::LimitExceeded {
                 what: "read_range bytes",
                 limit: self.limits.max_read_range_bytes,
             });
         }
-        let want = length.min(usize::try_from(available).unwrap_or(usize::MAX));
         let mut buf = Vec::new();
         buf.try_reserve_exact(want)
             .map_err(|_| ZmdError::AllocationFailed {

@@ -761,6 +761,50 @@ fn extraction_uses_stricter_call_limits() {
 }
 
 #[test]
+fn extraction_cannot_loosen_archive_limits() {
+    let docs = b"loose limits ".repeat(100_000);
+    let mut writer = ZmdWriter::new(
+        Cursor::new(Vec::new()),
+        manifest(vec![media("disc1", "media/disc1.bin", "iso")]),
+        WriteOptions {
+            compress_non_media: true,
+            ..WriteOptions::default()
+        },
+    )
+    .unwrap();
+    writer
+        .add_entry("media/disc1.bin", &b"small"[..], Some(5), EntryRole::Media)
+        .unwrap();
+    writer
+        .add_entry(
+            "docs/big.txt",
+            docs.as_slice(),
+            Some(docs.len() as u64),
+            EntryRole::Document,
+        )
+        .unwrap();
+    let (_, sink) = writer.finish().unwrap();
+
+    // The archive is opened with a strict per-entry cap...
+    let mut archive = ZmdArchive::from_source(
+        Cursor::new(sink.into_inner()),
+        Limits {
+            max_entry_uncompressed: Some(1024),
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    // ...and a looser per-operation profile must not override it.
+    let mut out = Vec::new();
+    let err = archive
+        .extract_entry_with_limits("docs/big.txt", &mut out, &Limits::default())
+        .err()
+        .unwrap();
+    assert!(matches!(err, ZmdError::LimitExceeded { .. }), "{err:?}");
+    assert!(out.len() <= 1024 + 256 * 1024);
+}
+
+#[test]
 fn extraction_total_limit_exact_and_plus_one() {
     let a = vec![1u8; 1000];
     let b = vec![2u8; 1000];
@@ -962,13 +1006,14 @@ fn read_range_validates_before_allocating() {
     let bytes = mixed_archive();
     let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
 
-    assert!(matches!(
+    // usize::MAX is clamped to the remaining entry size, not allocated.
+    assert_eq!(
         archive
             .read_range("media/disc1.bin", 0, usize::MAX)
-            .err()
-            .unwrap(),
-        ZmdError::LimitExceeded { .. }
-    ));
+            .unwrap()
+            .len(),
+        1000
+    );
     // Method/dir checks happen before any allocation or limit check.
     assert!(matches!(
         archive

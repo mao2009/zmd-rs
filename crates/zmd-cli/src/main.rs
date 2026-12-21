@@ -545,7 +545,6 @@ fn cmd_add(args: AddArgs) -> Result<u8> {
             compress_non_media: args.compress,
             ..WriteOptions::default()
         },
-        ..EditOptions::default()
     };
     let mut editor = ArchiveEditor::open(&args.archive, options)?;
     if let Some(path) = &args.manifest {

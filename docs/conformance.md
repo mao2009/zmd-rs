@@ -98,5 +98,5 @@ of conformance to a ratified ZMD 1.0.
 
 - Real PS1 media with PCSX ReARMed / RetroArch on Linux and Android.
 - Android device/emulator runtime; Windows and macOS runtime.
-- Formal fuzzing (no nightly toolchain in this environment); property tests and
-  hostile-input tests are used instead.
+- Unbounded fuzzing. Three libFuzzer targets ran for 15 minutes each with 0
+  crashes (`docs/fuzzing.md`); bounded runs are not proof of absence.

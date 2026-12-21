@@ -98,8 +98,7 @@ fn edit() -> zmd_core::Result<()> {
 ```
 
 The editor rebuilds the archive and replaces it atomically. A removal or
-manifest change that would orphan a reference is rejected unless
-`EditOptions::allow_orphan_references` is set. A manifest change that would turn
+manifest change that would orphan a reference is always rejected. A manifest change that would turn
 an existing DEFLATE entry into media or a companion is also rejected unless the
 entry is replaced in the same edit.
 
