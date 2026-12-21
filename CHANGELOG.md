@@ -25,7 +25,19 @@ First reference implementation of the ZMD `0.1.0-draft` specification.
   - Rebuild-based editor (`add`, `replace`, `remove`, manifest updates).
   - Secure extraction with symlink and collision protection.
   - CRC32 and SHA-256 verification.
-  - Configurable resource limits (`Limits::default`, `Limits::strict`).
+  - Configurable resource limits (`Limits::default`, `Limits::strict`),
+    including a per-call `read_range` allocation cap.
+  - Extraction enforces declared size, compression ratio and cumulative
+    output before writing each chunk, verifies CRC32 and the declared size,
+    and keeps existing targets intact on failure.
+  - `ZmdArchive::validate_manifest` re-runs the same conformance checks as
+    opening an archive (references, directory references, STORE requirement)
+    after `manifest_mut`.
+  - The C ABI derives entry handles from the audited file descriptor with
+    positioned I/O, so they survive renames, path replacement, cwd changes and
+    archive close, while keeping independent cursors.
+  - DEFLATE reads reject streams that produce more or fewer bytes than the
+    central directory declares.
 - `zmd-cli` (`zmdtool`): `create`, `probe`, `info`, `list`, `extract`,
   `validate`, `verify`, `add`, `remove`, `update`, `--json`, documented exit
   codes.

@@ -36,7 +36,9 @@ only STORE and DEFLATE are readable, which is exactly what ZMD allows.
 | ZIP64 | Read and write supported (EOCD64, ZIP64 extra fields, forced ZIP64). | Verified with forced ZIP64 and a >4 GiB entry/archive. |
 | >4 GiB offsets | 64-bit offsets throughout. | >4 GiB test reads across the 4 GiB boundary. |
 | Entry boundaries | `SeekableTake` caps reads at the entry length; seeks clamp. | `EntryReader` validates seek targets itself instead of relying on clamping. |
-| CRC32 | Verified when a `ZipFile` stream reaches EOF; raw seek view does not verify. | `verify` reads sequentially and computes CRC32 + SHA-256. Documented. |
+| CRC32 | Verified when a `ZipFile` stream reaches EOF; raw seek view does not verify. | `verify` and extraction compute CRC32. |
+| Declared uncompressed size | **Not enforced** by `zip` 2.6.1: `Crc32Reader` checks the CRC only, and the decompressor is not bounded by the central-directory size. | `EntryReader` rejects over-production, under-production at EOF, and reports the mismatch. Tested by patching local/central sizes. |
+| Incomplete DEFLATE stream | The flate2 decompressor returns an error when the stream ends prematurely. | Error propagated; tested by shrinking the compressed size. |
 | Duplicate entries | The central directory is stored in an `IndexMap` and duplicates are silently replaced. | Independent `zip_audit` rejects duplicates before the `zip` parse. |
 | Local vs central consistency | Both are parsed, but not every field is compared. | `zip_audit` compares name, flags, method, CRC and sizes (ZIP64 aware). |
 | Malformed ZIP resistance | Errors are returned for most malformed structures. | Audit adds range/overlap/offset checks; hostile structures are tested. |

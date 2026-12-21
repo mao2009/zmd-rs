@@ -31,6 +31,12 @@ pub struct Limits {
     pub reject_normalization_collisions: bool,
     /// Reject archives whose entry names collide after ASCII case folding.
     pub reject_case_collisions: bool,
+    /// Maximum bytes a single `read_range` call may allocate.
+    ///
+    /// This is an implementation policy (the ZMD draft does not define it).
+    /// `read_at` and `DirectEntry` are not affected because the caller
+    /// supplies the buffer.
+    pub max_read_range_bytes: u64,
 }
 
 impl Default for Limits {
@@ -45,6 +51,7 @@ impl Default for Limits {
             max_compression_ratio: Some(1000),
             reject_normalization_collisions: false,
             reject_case_collisions: false,
+            max_read_range_bytes: 64 * 1024 * 1024,
         }
     }
 }
@@ -59,6 +66,7 @@ impl Limits {
             max_entry_uncompressed: Some(2 * 1024 * 1024 * 1024),
             reject_normalization_collisions: true,
             reject_case_collisions: true,
+            max_read_range_bytes: 8 * 1024 * 1024,
             ..Self::default()
         }
     }
@@ -85,6 +93,23 @@ impl Limits {
             }
         }
         Ok(())
+    }
+
+    /// Check a declared size before reading: entry cap and compression ratio.
+    pub fn check_declared(&self, compressed: u64, declared: u64) -> crate::Result<()> {
+        self.check_ratio(compressed, declared)
+    }
+
+    /// Check `current + additional` against the total limit with overflow safety.
+    pub fn check_total_add(&self, current: u64, additional: u64) -> crate::Result<u64> {
+        let next = current
+            .checked_add(additional)
+            .ok_or(crate::ZmdError::LimitExceeded {
+                what: "total uncompressed bytes",
+                limit: self.max_total_uncompressed.unwrap_or(u64::MAX),
+            })?;
+        self.check_total(next)?;
+        Ok(next)
     }
 
     /// Check the uncompressed size produced by a single compressed entry.

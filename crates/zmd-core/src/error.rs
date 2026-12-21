@@ -142,6 +142,13 @@ pub enum ZmdError {
         reason: String,
     },
 
+    /// A bounded allocation could not be reserved.
+    #[error("allocation failed for {requested} bytes")]
+    AllocationFailed {
+        /// Requested size.
+        requested: u64,
+    },
+
     /// Requested operation is not supported by this build.
     #[error("unsupported operation: {0}")]
     Unsupported(String),

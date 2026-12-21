@@ -13,7 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use crate::error::{Result, ZmdError};
 use crate::limits::Limits;
 use crate::path::find_collisions;
-use crate::reader::ZmdArchive;
+use crate::reader::{EntryReadError, ZmdArchive};
 
 /// Extraction options.
 #[derive(Debug, Clone)]
@@ -65,6 +65,21 @@ pub fn extract_all<R: Read + Seek>(
     options: &ExtractOptions,
 ) -> Result<ExtractReport> {
     let dest = dest.as_ref();
+    match fs::symlink_metadata(dest) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(ZmdError::UnsafeDestination {
+                path: dest.display().to_string(),
+                reason: "destination root is a symlink".into(),
+            })
+        }
+        Ok(meta) if !meta.is_dir() => {
+            return Err(ZmdError::UnsafeDestination {
+                path: dest.display().to_string(),
+                reason: "destination root is not a directory".into(),
+            })
+        }
+        _ => {}
+    }
     fs::create_dir_all(dest)?;
     let root = fs::canonicalize(dest)?;
 
@@ -91,6 +106,9 @@ pub fn extract_all<R: Read + Seek>(
     {
         return Err(ZmdError::EntryNameCollision { a, b, kind });
     }
+
+    // Reject file/directory hierarchy conflicts before writing anything.
+    check_hierarchy(&entries)?;
 
     let mut report = ExtractReport::default();
     let mut total = 0u64;
@@ -121,7 +139,9 @@ pub fn extract_all<R: Read + Seek>(
         }
 
         let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-        let written = archive.extract_entry(&name, temp.as_file_mut())?;
+        let written = archive
+            .extract_entry_with_limits(&name, temp.as_file_mut(), &options.limits)
+            .map_err(|e| map_extract_error(e, &name))?;
         options.limits.check_ratio(compressed, written)?;
         total = total.checked_add(written).ok_or(ZmdError::LimitExceeded {
             what: "total uncompressed bytes",
@@ -180,7 +200,9 @@ pub fn extract_entry<R: Read + Seek>(
         .ok_or_else(|| ZmdError::EntryNotFound(name.to_string()))?
         .compressed_size;
     let mut temp = tempfile::NamedTempFile::new_in(target.parent().unwrap())?;
-    let written = archive.extract_entry(name, temp.as_file_mut())?;
+    let written = archive
+        .extract_entry_with_limits(name, temp.as_file_mut(), &options.limits)
+        .map_err(|e| map_extract_error(e, name))?;
     options.limits.check_ratio(compressed, written)?;
     options.limits.check_total(written)?;
     temp.as_file_mut().sync_all()?;
@@ -197,6 +219,104 @@ pub fn extract_entry<R: Read + Seek>(
     })
 }
 
+/// Detect entries that would need the same path to be both a file and a
+/// directory (for example `a` and `a/b`, or an explicit `a/` with a file `a`).
+fn check_hierarchy(entries: &[(String, bool, u64, u64)]) -> Result<()> {
+    use std::collections::HashSet;
+    let mut files: HashSet<PathBuf> = HashSet::new();
+    let mut dirs: HashSet<PathBuf> = HashSet::new();
+    for (name, is_dir, _, _) in entries {
+        let path = PathBuf::from(name.trim_end_matches('/'));
+        if *is_dir {
+            dirs.insert(path);
+        } else {
+            if dirs.contains(&path) {
+                return Err(ZmdError::UnsafeDestination {
+                    path: name.clone(),
+                    reason: "file conflicts with a directory entry".into(),
+                });
+            }
+            files.insert(path);
+        }
+        let mut parent = PathBuf::from(name.trim_end_matches('/'));
+        while let Some(p) = parent.parent() {
+            if p.as_os_str().is_empty() {
+                break;
+            }
+            dirs.insert(p.to_path_buf());
+            parent = p.to_path_buf();
+        }
+    }
+    for file in files {
+        if dirs.contains(&file) {
+            return Err(ZmdError::UnsafeDestination {
+                path: file.display().to_string(),
+                reason: "file path is also used as a directory".into(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Windows-specific component checks (reserved device names, trailing dots or
+/// spaces, alternate data streams). Only compiled on Windows; runtime
+/// behaviour there is not yet verified.
+#[cfg(windows)]
+fn check_windows_component(component: &str) -> Result<()> {
+    let reject = |reason: &str| {
+        Err(ZmdError::UnsafeDestination {
+            path: component.to_string(),
+            reason: reason.into(),
+        })
+    };
+    if component.ends_with('.') || component.ends_with(' ') {
+        return reject("Windows: trailing dot or space");
+    }
+    if component.contains(':') {
+        return reject("Windows: alternate data stream or drive syntax");
+    }
+    let stem = component.split('.').next().unwrap_or(component);
+    let upper = stem.to_ascii_uppercase();
+    let reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (upper.len() == 4
+            && (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.as_bytes()[3].is_ascii_digit()
+            && upper.as_bytes()[3] != b'0');
+    if reserved {
+        return reject("Windows: reserved device name");
+    }
+    Ok(())
+}
+
+/// Translate an I/O error carrying [`EntryReadError`] into a structured
+/// [`ZmdError`].
+fn map_extract_error(err: ZmdError, name: &str) -> ZmdError {
+    let ZmdError::Io(io_err) = err else {
+        return err;
+    };
+    match io_err
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<EntryReadError>())
+    {
+        Some(EntryReadError::Limit { what, limit }) => ZmdError::LimitExceeded {
+            what,
+            limit: *limit,
+        },
+        Some(EntryReadError::Size {
+            declared,
+            produced,
+            over,
+        }) => ZmdError::Integrity {
+            name: name.to_string(),
+            detail: format!(
+                "entry size mismatch: declared {declared}, produced {produced}{}",
+                if *over { " (over)" } else { " (under)" }
+            ),
+        },
+        None => ZmdError::Io(io_err),
+    }
+}
+
 fn safe_target(root: &Path, name: &str) -> Result<PathBuf> {
     let relative = Path::new(name);
     if relative.is_absolute() {
@@ -208,7 +328,11 @@ fn safe_target(root: &Path, name: &str) -> Result<PathBuf> {
     let mut out = root.to_path_buf();
     for component in relative.components() {
         match component {
-            Component::Normal(part) => out.push(part),
+            Component::Normal(part) => {
+                #[cfg(windows)]
+                check_windows_component(&part.to_string_lossy())?;
+                out.push(part);
+            }
             _ => {
                 return Err(ZmdError::UnsafeDestination {
                     path: name.to_string(),

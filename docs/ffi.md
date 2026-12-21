@@ -46,19 +46,39 @@ cc -I crates/zmd-ffi/include app.c target/release/libzmd.a -lpthread -ldl -lm
 - Archive handles come from `zmd_archive_open` and are released with
   `zmd_archive_close`.
 - Entry handles come from `zmd_entry_open` and are released with
-  `zmd_entry_close`. An entry handle owns its own file descriptor and remains
-  valid after the archive is closed (so an emulator can close the archive and
-  keep the inserted disc open).
+  `zmd_entry_close`. An entry handle owns a duplicate of the descriptor that
+  was audited and remains valid after the archive is closed (so an emulator can
+  close the archive and keep the inserted disc open).
 - Owned `char *` strings must be passed to `zmd_string_free`.
 - Borrowed strings (`zmd_version_string`, `zmd_spec_version_string`,
   `zmd_entry_name`, `zmd_last_error_message`) must not be freed and are valid
   until the owning handle is closed / the next error on that thread.
+
+## File identity
+
+The archive handle keeps a descriptor to the exact file object that was
+audited. Entry handles duplicate that descriptor and use positioned I/O
+(`pread` on Unix, `seek_read` on Windows), so:
+
+- renaming or atomically replacing the path after open does not redirect reads;
+- changing the process working directory has no effect;
+- each entry handle has its own logical cursor even though duplicated
+  descriptors share a file offset;
+- several entry handles can be read in parallel.
+
+Detected best-effort: in-place truncation or modification before an entry is
+opened (length and mtime) and short reads. Not prevented: concurrent in-place
+writes to the same file after that check. ZMD digests detect corruption, they do
+not provide authenticity.
 
 ## Thread safety
 
 Handles are not internally synchronized. One handle must not be used from two
 threads simultaneously; different handles may be used concurrently. Error state
 is thread-local.
+
+The pointer-taking accessors are `unsafe extern "C" fn` in Rust terms (the C
+header is unchanged): a Rust caller must uphold the handle/pointer contracts.
 
 ## Error handling
 

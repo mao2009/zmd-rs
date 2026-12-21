@@ -125,11 +125,23 @@ impl<W: Write + Seek> ZmdWriter<W> {
         &self.entries
     }
 
-    fn file_options(&self, role: EntryRole, size_hint: Option<u64>) -> SimpleFileOptions {
-        let method = if role.requires_store() || !self.options.compress_non_media {
-            zip::CompressionMethod::Stored
+    fn file_options(
+        &self,
+        role: EntryRole,
+        size_hint: Option<u64>,
+        preferred: Option<Method>,
+    ) -> (SimpleFileOptions, Method) {
+        let (zip_method, method) = if role.requires_store() {
+            (zip::CompressionMethod::Stored, Method::Stored)
         } else {
-            zip::CompressionMethod::Deflated
+            match preferred {
+                Some(Method::Stored) => (zip::CompressionMethod::Stored, Method::Stored),
+                Some(Method::Deflated) => (zip::CompressionMethod::Deflated, Method::Deflated),
+                None if self.options.compress_non_media => {
+                    (zip::CompressionMethod::Deflated, Method::Deflated)
+                }
+                None => (zip::CompressionMethod::Stored, Method::Stored),
+            }
         };
         let large = self.options.force_zip64
             || match size_hint {
@@ -140,11 +152,14 @@ impl<W: Write + Seek> ZmdWriter<W> {
             .options
             .timestamp
             .unwrap_or_else(|| DateTime::from_date_and_time(1980, 1, 1, 0, 0, 0).unwrap());
-        SimpleFileOptions::default()
-            .compression_method(method)
-            .large_file(large)
-            .unix_permissions(0o644)
-            .last_modified_time(timestamp)
+        (
+            SimpleFileOptions::default()
+                .compression_method(zip_method)
+                .large_file(large)
+                .unix_permissions(0o644)
+                .last_modified_time(timestamp),
+            method,
+        )
     }
 
     /// Add an entry from a reader.
@@ -155,9 +170,22 @@ impl<W: Write + Seek> ZmdWriter<W> {
     pub fn add_entry<R: Read>(
         &mut self,
         name: &str,
+        reader: R,
+        size_hint: Option<u64>,
+        role: EntryRole,
+    ) -> Result<u64> {
+        self.add_entry_with_method(name, reader, size_hint, role, None)
+    }
+
+    /// Add an entry, preserving a preferred compression method for non-media
+    /// entries. Media and companions are always STORE.
+    pub fn add_entry_with_method<R: Read>(
+        &mut self,
+        name: &str,
         mut reader: R,
         size_hint: Option<u64>,
         role: EntryRole,
+        preferred: Option<Method>,
     ) -> Result<u64> {
         validate_entry_name(name, &self.options.limits)?;
         if name == MANIFEST_ENTRY {
@@ -169,7 +197,7 @@ impl<W: Write + Seek> ZmdWriter<W> {
         if !self.names.insert(name.to_string()) {
             return Err(ZmdError::DuplicateEntry(name.to_string()));
         }
-        let options = self.file_options(role, size_hint);
+        let (options, actual_method) = self.file_options(role, size_hint, preferred);
         self.zip.start_file(name, options)?;
         let mut buf = vec![0u8; 256 * 1024];
         let mut written = 0u64;
@@ -194,11 +222,7 @@ impl<W: Write + Seek> ZmdWriter<W> {
         self.entries.push(WrittenEntry {
             name: name.to_string(),
             size: written,
-            method: if role.requires_store() || !self.options.compress_non_media {
-                Method::Stored
-            } else {
-                Method::Deflated
-            },
+            method: actual_method,
             role,
         });
         Ok(written)
@@ -252,7 +276,8 @@ impl<W: Write + Seek> ZmdWriter<W> {
 
         let manifest_text = self.manifest.to_json_pretty()?;
         let manifest_sha256 = hex(&Sha256::digest(manifest_text.as_bytes()));
-        let options = self.file_options(EntryRole::Other, Some(manifest_text.len() as u64));
+        let (options, _) =
+            self.file_options(EntryRole::Other, Some(manifest_text.len() as u64), None);
         self.zip.start_file(MANIFEST_ENTRY, options)?;
         self.zip.write_all(manifest_text.as_bytes())?;
 
@@ -337,6 +362,19 @@ impl ArchiveWriter {
         role: EntryRole,
     ) -> Result<u64> {
         self.inner.add_entry(name, reader, size_hint, role)
+    }
+
+    /// Add an entry preserving a preferred compression method (non-media).
+    pub fn add_entry_with_method<R: Read>(
+        &mut self,
+        name: &str,
+        reader: R,
+        size_hint: Option<u64>,
+        role: EntryRole,
+        preferred: Option<Method>,
+    ) -> Result<u64> {
+        self.inner
+            .add_entry_with_method(name, reader, size_hint, role, preferred)
     }
 
     /// Finish and sync the archive, but keep it in a temporary file.

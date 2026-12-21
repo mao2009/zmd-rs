@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
 use serde_json::Map;
-use zmd_core::extract::{extract_all, ExtractOptions};
+use zmd_core::extract::{extract_all, extract_entry as extract_entry_to_path, ExtractOptions};
 use zmd_core::manifest::{Game, Manifest, Media};
 use zmd_core::reader::ZmdArchive;
 use zmd_core::verify::{verify_archive, verify_entry};
@@ -453,6 +453,12 @@ fn large_zip64_offsets_and_sizes() {
         .unwrap();
     assert_eq!(&tail, b"TAIL-PATTERN");
 
+    // read_range at an offset beyond 4 GiB allocates only the requested bytes.
+    let range = archive
+        .read_range("media/big.bin", 4 * 1024 * 1024 * 1024 + 1024 * 1024, 12)
+        .unwrap();
+    assert_eq!(&range, b"TAIL-PATTERN");
+
     // Read across the 4 GiB boundary.
     let mut edge = [0u8; 64];
     archive
@@ -532,4 +538,602 @@ fn extraction_detects_store_crc_corruption() {
         .err()
         .unwrap();
     assert!(matches!(err, ZmdError::Integrity { .. }), "{err:?}");
+}
+
+fn deflate_archive(text: &[u8]) -> Vec<u8> {
+    let mut writer = ZmdWriter::new(
+        Cursor::new(Vec::new()),
+        manifest(vec![media("disc1", "media/disc1.bin", "iso")]),
+        WriteOptions {
+            compress_non_media: true,
+            ..WriteOptions::default()
+        },
+    )
+    .unwrap();
+    writer
+        .add_entry("media/disc1.bin", &b"media"[..], Some(5), EntryRole::Media)
+        .unwrap();
+    writer
+        .add_entry(
+            "docs/text.txt",
+            text,
+            Some(text.len() as u64),
+            EntryRole::Document,
+        )
+        .unwrap();
+    let (_, sink) = writer.finish().unwrap();
+    sink.into_inner()
+}
+
+/// Patch local and central header fields for one entry.
+fn patch_entry_headers(
+    bytes: &mut [u8],
+    name: &str,
+    compressed: Option<u32>,
+    uncompressed: Option<u32>,
+    crc: Option<u32>,
+) {
+    let name_bytes = name.as_bytes();
+    let mut patched_local = false;
+    let mut patched_central = false;
+    let mut pos = 0;
+    while pos + 4 <= bytes.len() {
+        let sig = u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap());
+        match sig {
+            0x0403_4b50 if !patched_local => {
+                let name_len = u16::from_le_bytes([bytes[pos + 26], bytes[pos + 27]]) as usize;
+                let extra_len = u16::from_le_bytes([bytes[pos + 28], bytes[pos + 29]]) as usize;
+                let entry_name = &bytes[pos + 30..pos + 30 + name_len];
+                if entry_name == name_bytes {
+                    if let Some(v) = crc {
+                        bytes[pos + 14..pos + 18].copy_from_slice(&v.to_le_bytes());
+                    }
+                    if let Some(v) = compressed {
+                        bytes[pos + 18..pos + 22].copy_from_slice(&v.to_le_bytes());
+                    }
+                    if let Some(v) = uncompressed {
+                        bytes[pos + 22..pos + 26].copy_from_slice(&v.to_le_bytes());
+                    }
+                    patched_local = true;
+                }
+                pos += 30 + name_len + extra_len;
+                continue;
+            }
+            0x0201_4b50 if !patched_central => {
+                let name_len = u16::from_le_bytes([bytes[pos + 28], bytes[pos + 29]]) as usize;
+                let extra_len = u16::from_le_bytes([bytes[pos + 30], bytes[pos + 31]]) as usize;
+                let comment_len = u16::from_le_bytes([bytes[pos + 32], bytes[pos + 33]]) as usize;
+                let entry_name = &bytes[pos + 46..pos + 46 + name_len];
+                if entry_name == name_bytes {
+                    if let Some(v) = crc {
+                        bytes[pos + 16..pos + 20].copy_from_slice(&v.to_le_bytes());
+                    }
+                    if let Some(v) = compressed {
+                        bytes[pos + 20..pos + 24].copy_from_slice(&v.to_le_bytes());
+                    }
+                    if let Some(v) = uncompressed {
+                        bytes[pos + 24..pos + 28].copy_from_slice(&v.to_le_bytes());
+                    }
+                    patched_central = true;
+                }
+                pos += 46 + name_len + extra_len + comment_len;
+                continue;
+            }
+            _ => {}
+        }
+        pos += 1;
+    }
+    assert!(patched_local && patched_central, "entry {name} not found");
+}
+
+#[test]
+fn deflate_declared_size_mismatch_is_detected() {
+    let text = b"abcabcabcabc".repeat(5000);
+    for delta in [-10i64, 10] {
+        let mut bytes = deflate_archive(&text);
+        let declared = (text.len() as i64 + delta) as u32;
+        patch_entry_headers(&mut bytes, "docs/text.txt", None, Some(declared), None);
+        let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+        let mut reader = archive.open_entry("docs/text.txt").unwrap();
+        let mut out = Vec::new();
+        assert!(
+            reader.read_to_end(&mut out).is_err(),
+            "declared size mismatch ({delta}) must fail"
+        );
+    }
+}
+
+#[test]
+fn deflate_crc_mismatch_is_detected() {
+    let text = b"abcdefgh".repeat(4000);
+    let mut bytes = deflate_archive(&text);
+    patch_entry_headers(&mut bytes, "docs/text.txt", None, None, Some(0xdead_beef));
+    let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+    let mut reader = archive.open_entry("docs/text.txt").unwrap();
+    let mut out = Vec::new();
+    assert!(reader.read_to_end(&mut out).is_err());
+}
+
+#[test]
+fn truncated_deflate_stream_is_detected() {
+    let text = b"0123456789".repeat(5000);
+    let mut bytes = deflate_archive(&text);
+    // Shrink the byte range consumed by the decompressor in both headers.
+    let mut central = 0;
+    loop {
+        central += bytes[central..]
+            .windows(4)
+            .position(|w| w == 0x0201_4b50u32.to_le_bytes())
+            .unwrap();
+        let name_len = u16::from_le_bytes([bytes[central + 28], bytes[central + 29]]) as usize;
+        if &bytes[central + 46..central + 46 + name_len] == b"docs/text.txt" {
+            break;
+        }
+        central += 4;
+    }
+    let compressed = u32::from_le_bytes(bytes[central + 20..central + 24].try_into().unwrap());
+    let shorter = compressed - 20;
+    patch_entry_headers(&mut bytes, "docs/text.txt", Some(shorter), None, None);
+    let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+    let mut reader = archive.open_entry("docs/text.txt").unwrap();
+    let mut out = Vec::new();
+    assert!(reader.read_to_end(&mut out).is_err());
+}
+
+#[test]
+fn deflate_zero_length_and_repeated_reads_are_consistent() {
+    let text = b"state consistency ".repeat(2000);
+    let bytes = deflate_archive(&text);
+    let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+    let mut reader = archive.open_entry("docs/text.txt").unwrap();
+    assert_eq!(reader.read(&mut []).unwrap(), 0);
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 37];
+    loop {
+        let n = reader.read(&mut chunk).unwrap();
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&chunk[..n]);
+    }
+    assert_eq!(out, text);
+    // EOF is stable.
+    assert_eq!(reader.read(&mut chunk).unwrap(), 0);
+    assert_eq!(reader.read(&mut chunk).unwrap(), 0);
+}
+
+#[test]
+fn deflate_entry_limit_is_enforced_while_reading() {
+    let text = vec![b'x'; 4 * 1024 * 1024];
+    let bytes = deflate_archive(&text);
+    let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+    let limits = Limits {
+        max_entry_uncompressed: Some(1024 * 1024),
+        ..Limits::default()
+    };
+    let mut reader = archive
+        .open_entry_with_limits("docs/text.txt", limits)
+        .unwrap();
+    let mut out = Vec::new();
+    assert!(reader.read_to_end(&mut out).is_err());
+    assert!(out.len() <= 1024 * 1024 + 256 * 1024);
+}
+
+#[test]
+fn extraction_uses_stricter_call_limits() {
+    let docs = b"compressible ".repeat(100_000);
+    let bytes = {
+        let mut writer = ZmdWriter::new(
+            Cursor::new(Vec::new()),
+            manifest(vec![media("disc1", "media/disc1.bin", "iso")]),
+            WriteOptions {
+                compress_non_media: true,
+                ..WriteOptions::default()
+            },
+        )
+        .unwrap();
+        writer
+            .add_entry("media/disc1.bin", &b"small"[..], Some(5), EntryRole::Media)
+            .unwrap();
+        writer
+            .add_entry(
+                "docs/big.txt",
+                docs.as_slice(),
+                Some(docs.len() as u64),
+                EntryRole::Document,
+            )
+            .unwrap();
+        let (_, sink) = writer.finish().unwrap();
+        sink.into_inner()
+    };
+    let limits = Limits {
+        max_entry_uncompressed: Some(100 * 1024),
+        ..Limits::default()
+    };
+    let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+    let mut out = Vec::new();
+    let err = archive
+        .extract_entry_with_limits("docs/big.txt", &mut out, &limits)
+        .err()
+        .unwrap();
+    assert!(matches!(err, ZmdError::LimitExceeded { .. }), "{err:?}");
+    assert!(out.len() <= 100 * 1024);
+}
+
+#[test]
+fn extraction_total_limit_exact_and_plus_one() {
+    let a = vec![1u8; 1000];
+    let b = vec![2u8; 1000];
+    let m = manifest(vec![
+        media("disc1", "media/a.bin", "iso"),
+        media("disc2", "media/b.bin", "iso"),
+    ]);
+    let make = || {
+        let mut writer =
+            ZmdWriter::new(Cursor::new(Vec::new()), m.clone(), WriteOptions::default()).unwrap();
+        writer
+            .add_entry("media/a.bin", a.as_slice(), Some(1000), EntryRole::Media)
+            .unwrap();
+        writer
+            .add_entry("media/b.bin", b.as_slice(), Some(1000), EntryRole::Media)
+            .unwrap();
+        let (_, sink) = writer.finish().unwrap();
+        sink.into_inner()
+    };
+
+    for (limit, should_pass) in [(2000u64, true), (1999, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("out");
+        let mut archive = ZmdArchive::from_source(Cursor::new(make()), Limits::default()).unwrap();
+        let options = ExtractOptions {
+            include_manifest: false,
+            limits: Limits {
+                max_total_uncompressed: Some(limit),
+                ..Limits::default()
+            },
+            ..ExtractOptions::default()
+        };
+        let result = extract_all(&mut archive, &dest, &options);
+        assert_eq!(result.is_ok(), should_pass, "limit {limit}: {result:?}");
+        assert!(dest.join("media/a.bin").exists());
+        assert_eq!(dest.join("media/b.bin").exists(), should_pass);
+        // No temporary files are left behind.
+        for entry in std::fs::read_dir(dest.join("media")).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(!name.starts_with('.'), "temp file left: {name}");
+        }
+    }
+}
+
+#[test]
+fn extraction_preserves_existing_target_on_failure() {
+    let docs = b"abcdefgh".repeat(200_000);
+    let mut writer = ZmdWriter::new(
+        Cursor::new(Vec::new()),
+        manifest(vec![media("disc1", "media/disc1.bin", "iso")]),
+        WriteOptions {
+            compress_non_media: true,
+            ..WriteOptions::default()
+        },
+    )
+    .unwrap();
+    writer
+        .add_entry("media/disc1.bin", &b"x"[..], Some(1), EntryRole::Media)
+        .unwrap();
+    writer
+        .add_entry(
+            "docs/big.txt",
+            docs.as_slice(),
+            Some(docs.len() as u64),
+            EntryRole::Document,
+        )
+        .unwrap();
+    let (_, sink) = writer.finish().unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("big.txt");
+    std::fs::write(&target, b"original").unwrap();
+    let mut archive =
+        ZmdArchive::from_source(Cursor::new(sink.into_inner()), Limits::default()).unwrap();
+    let options = ExtractOptions {
+        overwrite: true,
+        limits: Limits {
+            max_entry_uncompressed: Some(1024),
+            ..Limits::default()
+        },
+        ..ExtractOptions::default()
+    };
+    assert!(extract_entry_to_path(&mut archive, "docs/big.txt", &target, &options).is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), b"original");
+}
+
+#[test]
+fn extraction_declared_size_mismatch_fails() {
+    let text = b"abcabc".repeat(10_000);
+    let mut bytes = deflate_archive(&text);
+    patch_entry_headers(
+        &mut bytes,
+        "docs/text.txt",
+        None,
+        Some(text.len() as u32 + 10),
+        None,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("text.txt");
+    let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+    let err = extract_entry_to_path(
+        &mut archive,
+        "docs/text.txt",
+        &target,
+        &ExtractOptions::default(),
+    )
+    .err()
+    .unwrap();
+    assert!(matches!(err, ZmdError::Integrity { .. }), "{err:?}");
+    assert!(!target.exists());
+}
+
+#[test]
+fn extraction_ratio_limit_is_prechecked() {
+    let docs = vec![b'z'; 4 * 1024 * 1024];
+    let mut writer = ZmdWriter::new(
+        Cursor::new(Vec::new()),
+        manifest(vec![media("disc1", "media/disc1.bin", "iso")]),
+        WriteOptions {
+            compress_non_media: true,
+            ..WriteOptions::default()
+        },
+    )
+    .unwrap();
+    writer
+        .add_entry("media/disc1.bin", &b"x"[..], Some(1), EntryRole::Media)
+        .unwrap();
+    writer
+        .add_entry(
+            "docs/bomb.txt",
+            docs.as_slice(),
+            Some(docs.len() as u64),
+            EntryRole::Document,
+        )
+        .unwrap();
+    let (_, sink) = writer.finish().unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("bomb.txt");
+    let mut archive =
+        ZmdArchive::from_source(Cursor::new(sink.into_inner()), Limits::default()).unwrap();
+    let options = ExtractOptions {
+        limits: Limits {
+            max_compression_ratio: Some(10),
+            ..Limits::default()
+        },
+        ..ExtractOptions::default()
+    };
+    let err = extract_entry_to_path(&mut archive, "docs/bomb.txt", &target, &options)
+        .err()
+        .unwrap();
+    assert!(matches!(err, ZmdError::LimitExceeded { .. }), "{err:?}");
+    assert!(!target.exists());
+}
+
+fn mixed_archive() -> Vec<u8> {
+    let mut writer = ZmdWriter::new(
+        Cursor::new(Vec::new()),
+        manifest(vec![
+            media("disc1", "media/disc1.bin", "iso"),
+            media("disc2", "media/disc2.bin", "iso"),
+        ]),
+        WriteOptions {
+            compress_non_media: true,
+            ..WriteOptions::default()
+        },
+    )
+    .unwrap();
+    writer
+        .add_entry(
+            "media/disc1.bin",
+            &sample_bytes(1000)[..],
+            Some(1000),
+            EntryRole::Media,
+        )
+        .unwrap();
+    writer
+        .add_entry(
+            "media/disc2.bin",
+            &sample_bytes(2000)[..],
+            Some(2000),
+            EntryRole::Media,
+        )
+        .unwrap();
+    writer
+        .add_entry(
+            "docs/text.txt",
+            &b"deflated text ".repeat(100)[..],
+            Some(1400),
+            EntryRole::Document,
+        )
+        .unwrap();
+    let (_, sink) = writer.finish().unwrap();
+    sink.into_inner()
+}
+
+#[test]
+fn read_range_validates_before_allocating() {
+    let bytes = mixed_archive();
+    let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+
+    assert!(matches!(
+        archive
+            .read_range("media/disc1.bin", 0, usize::MAX)
+            .err()
+            .unwrap(),
+        ZmdError::LimitExceeded { .. }
+    ));
+    // Method/dir checks happen before any allocation or limit check.
+    assert!(matches!(
+        archive
+            .read_range("docs/text.txt", 0, usize::MAX)
+            .err()
+            .unwrap(),
+        ZmdError::EntryNotSeekable(_)
+    ));
+    assert!(matches!(
+        archive
+            .read_range("media/disc1.bin", 1001, 10)
+            .err()
+            .unwrap(),
+        ZmdError::EntryUnusable { .. }
+    ));
+    assert_eq!(
+        archive
+            .read_range("media/disc1.bin", 1000, 10)
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        archive.read_range("media/disc1.bin", 0, 0).unwrap().len(),
+        0
+    );
+}
+
+#[test]
+fn read_range_honours_configurable_limit() {
+    let bytes = mixed_archive();
+    let limits = Limits {
+        max_read_range_bytes: 100,
+        ..Limits::default()
+    };
+    let mut archive = ZmdArchive::from_source(Cursor::new(bytes), limits).unwrap();
+    assert_eq!(
+        archive.read_range("media/disc1.bin", 0, 100).unwrap().len(),
+        100
+    );
+    assert!(matches!(
+        archive.read_range("media/disc1.bin", 0, 101).err().unwrap(),
+        ZmdError::LimitExceeded { .. }
+    ));
+}
+
+#[test]
+fn manifest_mutation_is_revalidated() {
+    let bytes = mixed_archive();
+    let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+    archive.validate_manifest().unwrap();
+
+    // Media must be STORE.
+    archive
+        .manifest_mut()
+        .media
+        .push(media("bad", "docs/text.txt", "pdf"));
+    let err = archive.validate_manifest().err().unwrap();
+    assert!(matches!(err, ZmdError::EntryUnusable { .. }), "{err:?}");
+
+    // Companion files must be STORE too.
+    archive.manifest_mut().media.pop();
+    archive.manifest_mut().media[0]
+        .files
+        .extend(["media/disc1.bin".into(), "docs/text.txt".into()]);
+    let err = archive.validate_manifest().err().unwrap();
+    assert!(matches!(err, ZmdError::EntryUnusable { .. }), "{err:?}");
+
+    // Missing reference.
+    archive.manifest_mut().media[0].files.clear();
+    archive
+        .manifest_mut()
+        .media
+        .push(media("missing", "media/nope.bin", "iso"));
+    let err = archive.validate_manifest().err().unwrap();
+    assert!(
+        matches!(err, ZmdError::UnresolvedReference { .. }),
+        "{err:?}"
+    );
+
+    // A normal STORE media change is accepted.
+    archive.manifest_mut().media.pop();
+    archive
+        .manifest_mut()
+        .media
+        .push(media("disc3", "media/disc2.bin", "iso"));
+    archive.validate_manifest().unwrap();
+}
+
+#[test]
+fn manifest_directory_reference_is_rejected() {
+    use std::io::Write;
+    let m = manifest(vec![media("disc1", "media/", "iso")]);
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default();
+    zip.add_directory("media/", opts).unwrap();
+    zip.start_file("media/disc1.bin", opts).unwrap();
+    zip.write_all(&[1u8; 10]).unwrap();
+    zip.start_file("manifest.json", opts).unwrap();
+    zip.write_all(m.to_json_pretty().unwrap().as_bytes())
+        .unwrap();
+    let bytes = zip.finish().unwrap().into_inner();
+    let err = ZmdArchive::from_source(Cursor::new(bytes), Limits::default())
+        .err()
+        .unwrap();
+    assert!(matches!(err, ZmdError::EntryUnusable { .. }), "{err:?}");
+}
+
+#[test]
+fn editor_rejects_invalid_manifest_and_keeps_original() {
+    use zmd_core::edit::{ArchiveEditor, EditOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("game.zmd");
+    std::fs::write(&path, mixed_archive()).unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    let mut editor = ArchiveEditor::open(&path, EditOptions::default()).unwrap();
+    editor
+        .manifest_mut()
+        .media
+        .push(media("bad", "docs/text.txt", "pdf"));
+    assert!(editor.commit().is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+
+    // Valid edit is persisted and re-opens cleanly.
+    let mut editor = ArchiveEditor::open(&path, EditOptions::default()).unwrap();
+    editor
+        .manifest_mut()
+        .media
+        .push(media("disc3", "media/disc2.bin", "iso"));
+    editor.commit().unwrap();
+    let mut archive = ZmdArchive::open(&path).unwrap();
+    archive.validate_manifest().unwrap();
+    assert_eq!(archive.manifest().media.len(), 3);
+}
+
+#[test]
+#[cfg(unix)]
+fn extraction_rejects_symlink_destination_root() {
+    let bytes = mixed_archive();
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+    let err = extract_all(&mut archive, &link, &ExtractOptions::default())
+        .err()
+        .unwrap();
+    assert!(matches!(err, ZmdError::UnsafeDestination { .. }), "{err:?}");
+}
+
+#[test]
+fn extraction_rejects_file_directory_conflicts() {
+    let bytes = build(
+        manifest(vec![media("f", "a", "iso"), media("g", "a/b", "iso")]),
+        &[
+            ("a", &b"file"[..], EntryRole::Media),
+            ("a/b", &b"nested"[..], EntryRole::Media),
+        ],
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+    let err = extract_all(&mut archive, dir.path(), &ExtractOptions::default())
+        .err()
+        .unwrap();
+    assert!(matches!(err, ZmdError::UnsafeDestination { .. }), "{err:?}");
 }

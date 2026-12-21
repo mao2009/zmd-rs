@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "layers": [
+    {
+      "name": "core",
+      "crates": [
+        "zmd_core"
+      ],
+      "description": "ZMD library."
+    },
+    {
+      "name": "cli",
+      "crates": [
+        "zmdtool"
+      ],
+      "description": "zmdtool binary."
+    },
+    {
+      "name": "ffi",
+      "crates": [
+        "zmd"
+      ],
+      "description": "C ABI library."
+    }
+  ],
+  "rules": {
+    "allow": [
+      {
+        "from": "cli",
+        "to": "core"
+      },
+      {
+        "from": "ffi",
+        "to": "core"
+      }
+    ],
+    "deny": [
+      {
+        "from": "core",
+        "to": "cli",
+        "reason": "The library must not depend on the CLI."
+      },
+      {
+        "from": "core",
+        "to": "ffi",
+        "reason": "The library must not depend on the C ABI."
+      },
+      {
+        "from": "cli",
+        "to": "ffi",
+        "reason": "CLI and C ABI are independent consumers."
+      },
+      {
+        "from": "ffi",
+        "to": "cli",
+        "reason": "CLI and C ABI are independent consumers."
+      }
+    ],
+    "banned_apis": [],
+    "denied_external_crates": [],
+    "unsafe_policy": {
+      "mode": "warn"
+    }
+  },
+  "unclassified": {
+    "mode": "deny"
+  }
+}

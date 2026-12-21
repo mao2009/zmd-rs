@@ -27,6 +27,16 @@ pub enum Method {
     Deflated,
 }
 
+#[allow(deprecated)]
+fn zip_method_id(method: CompressionMethod) -> u16 {
+    match method {
+        CompressionMethod::Stored => 0,
+        CompressionMethod::Deflated => 8,
+        CompressionMethod::Unsupported(id) => id,
+        _ => u16::MAX,
+    }
+}
+
 impl Method {
     fn from_zip(method: CompressionMethod, name: &str) -> Result<Self> {
         match method {
@@ -34,10 +44,7 @@ impl Method {
             CompressionMethod::Deflated => Ok(Method::Deflated),
             other => Err(ZmdError::UnsupportedCompression {
                 name: name.to_string(),
-                method: {
-                    let _ = other;
-                    u16::MAX
-                },
+                method: zip_method_id(other),
             }),
         }
     }
@@ -204,30 +211,8 @@ impl<R: Read + Seek> ZmdArchive<R> {
                 detail: "manifest size differs from central directory".into(),
             });
         }
-        let manifest = Manifest::from_json(&manifest_text, &limits)?;
-
-        let file_entries: Vec<&str> = entries
-            .iter()
-            .filter(|e| !e.is_dir)
-            .map(|e| e.name.as_str())
-            .collect();
-        let mut manifest = manifest;
-        manifest.canonicalize_references(file_entries.iter().copied())?;
-        manifest.validate_references(file_entries.iter().copied())?;
-
-        // Media and companions MUST be stored.
-        for name in manifest.stored_entries() {
-            let info = index
-                .get(name)
-                .map(|i| &entries[*i])
-                .ok_or_else(|| ZmdError::EntryNotFound(name.to_string()))?;
-            if info.method != Method::Stored {
-                return Err(ZmdError::EntryUnusable {
-                    name: name.to_string(),
-                    reason: "media entries and companions must use STORE".into(),
-                });
-            }
-        }
+        let mut manifest = Manifest::from_json(&manifest_text, &limits)?;
+        validate_manifest_against_entries(&mut manifest, &entries, &index, &limits)?;
 
         Ok(Self {
             zip,
@@ -244,7 +229,12 @@ impl<R: Read + Seek> ZmdArchive<R> {
         &self.manifest
     }
 
-    /// Mutable manifest (for editors; call [`Self::validate_manifest`] after).
+    /// Mutable manifest.
+    ///
+    /// The manifest may be temporarily invalid after mutation. Call
+    /// [`Self::validate_manifest`] before using or persisting the archive; the
+    /// editor and writer re-validate on commit, and opening an archive always
+    /// validates.
     pub fn manifest_mut(&mut self) -> &mut Manifest {
         &mut self.manifest
     }
@@ -312,15 +302,17 @@ impl<R: Read + Seek> ZmdArchive<R> {
     }
 
     /// Re-check the manifest against the current entry set.
-    pub fn validate_manifest(&self) -> Result<()> {
-        self.manifest.validate(&self.limits)?;
-        let names: Vec<&str> = self
-            .entries
-            .iter()
-            .filter(|e| !e.is_dir)
-            .map(|e| e.name.as_str())
-            .collect();
-        self.manifest.validate_references(names.iter().copied())
+    ///
+    /// Performs the same checks as opening an archive: structural validation,
+    /// reference canonicalization and existence, directory-reference
+    /// rejection, and the STORE requirement for media and companions.
+    pub fn validate_manifest(&mut self) -> Result<()> {
+        validate_manifest_against_entries(
+            &mut self.manifest,
+            &self.entries,
+            &self.index,
+            &self.limits,
+        )
     }
 
     /// Open an entry for streaming or (STORE only) random access.
@@ -329,6 +321,19 @@ impl<R: Read + Seek> ZmdArchive<R> {
     /// borrow checker enforces this. Use [`Self::read_at`] for interleaved
     /// random reads.
     pub fn open_entry(&mut self, name: &str) -> Result<EntryReader<'_, R>> {
+        let limits = self.limits.clone();
+        self.open_entry_with_limits(name, limits)
+    }
+
+    /// Open an entry using explicit limits for decompression checks.
+    ///
+    /// The archive's own limits still apply to the container; the supplied
+    /// limits additionally bound the bytes produced while reading.
+    pub fn open_entry_with_limits(
+        &mut self,
+        name: &str,
+        limits: Limits,
+    ) -> Result<EntryReader<'_, R>> {
         let info = self
             .entry_info(name)
             .cloned()
@@ -350,7 +355,7 @@ impl<R: Read + Seek> ZmdArchive<R> {
             len: info.size,
             compressed: info.compressed_size,
             method: info.method,
-            limits: self.limits.clone(),
+            limits,
             produced: 0,
             inner,
         })
@@ -364,11 +369,35 @@ impl<R: Read + Seek> ZmdArchive<R> {
     /// checks DEFLATE entries).
     pub fn extract_entry(&mut self, name: &str, out: &mut impl Write) -> Result<u64> {
         let limits = self.limits.clone();
-        let expected_crc = self
+        self.extract_entry_with_limits(name, out, &limits)
+    }
+
+    /// Extract an entry while applying `limits` to declared size, compression
+    /// ratio and cumulative output *during* the copy.
+    ///
+    /// No byte that would exceed a limit is written to `out`. On error the
+    /// caller's output may already contain earlier bytes (for a file
+    /// destination, extraction uses a temporary file and discards it), and
+    /// nothing beyond the limit is emitted.
+    pub fn extract_entry_with_limits(
+        &mut self,
+        name: &str,
+        out: &mut impl Write,
+        limits: &Limits,
+    ) -> Result<u64> {
+        let info = self
             .entry_info(name)
-            .ok_or_else(|| ZmdError::EntryNotFound(name.to_string()))?
-            .crc32;
-        let mut reader = self.open_entry(name)?;
+            .cloned()
+            .ok_or_else(|| ZmdError::EntryNotFound(name.to_string()))?;
+        if info.is_dir {
+            return Err(ZmdError::EntryUnusable {
+                name: name.to_string(),
+                reason: "directory entry".into(),
+            });
+        }
+        limits.check_declared(info.compressed_size, info.size)?;
+        let expected_crc = info.crc32;
+        let mut reader = self.open_entry_with_limits(name, limits.clone())?;
         let mut buf = vec![0u8; 256 * 1024];
         let mut total = 0u64;
         let mut crc = crc32fast::Hasher::new();
@@ -377,13 +406,16 @@ impl<R: Read + Seek> ZmdArchive<R> {
             if n == 0 {
                 break;
             }
-            total = total.checked_add(n as u64).ok_or(ZmdError::LimitExceeded {
-                what: "total uncompressed bytes",
-                limit: u64::MAX,
-            })?;
-            limits.check_total(total)?;
+            // Check before writing: the chunk stays in memory on failure.
+            total = limits.check_total_add(total, n as u64)?;
             crc.update(&buf[..n]);
             out.write_all(&buf[..n])?;
+        }
+        if total != info.size {
+            return Err(ZmdError::Integrity {
+                name: name.to_string(),
+                detail: format!("size mismatch: declared {}, extracted {total}", info.size),
+            });
         }
         let actual = crc.finalize();
         if actual != expected_crc {
@@ -417,10 +449,39 @@ impl<R: Read + Seek> ZmdArchive<R> {
     pub fn read_range(&mut self, name: &str, offset: u64, length: usize) -> Result<Vec<u8>> {
         let info = self
             .entry_info(name)
+            .cloned()
             .ok_or_else(|| ZmdError::EntryNotFound(name.to_string()))?;
-        let available = info.size.saturating_sub(offset);
+        // Validate everything that can be checked cheaply before allocating.
+        if info.is_dir {
+            return Err(ZmdError::EntryUnusable {
+                name: name.to_string(),
+                reason: "directory entry".into(),
+            });
+        }
+        if info.method != Method::Stored {
+            return Err(ZmdError::EntryNotSeekable(name.to_string()));
+        }
+        if offset > info.size {
+            return Err(ZmdError::EntryUnusable {
+                name: name.to_string(),
+                reason: format!("offset {offset} is beyond the entry size {}", info.size),
+            });
+        }
+        let available = info.size - offset;
+        let max = usize::try_from(self.limits.max_read_range_bytes).unwrap_or(usize::MAX);
+        if length > max {
+            return Err(ZmdError::LimitExceeded {
+                what: "read_range bytes",
+                limit: self.limits.max_read_range_bytes,
+            });
+        }
         let want = length.min(usize::try_from(available).unwrap_or(usize::MAX));
-        let mut buf = vec![0u8; want];
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(want)
+            .map_err(|_| ZmdError::AllocationFailed {
+                requested: want as u64,
+            })?;
+        buf.resize(want, 0);
         let n = self.read_at(name, offset, &mut buf)?;
         buf.truncate(n);
         Ok(buf)
@@ -474,6 +535,59 @@ impl<R: Read + Seek> StoredEntry<'_, R> {
         self.inner.seek(SeekFrom::Start(target))?;
         Ok(())
     }
+}
+
+/// Validate a manifest against the entries of an archive.
+///
+/// Shared by archive opening and [`ZmdArchive::validate_manifest`] so the two
+/// paths cannot drift.
+fn validate_manifest_against_entries(
+    manifest: &mut Manifest,
+    entries: &[EntryInfo],
+    index: &HashMap<String, usize>,
+    limits: &Limits,
+) -> Result<()> {
+    manifest.validate(limits)?;
+    let file_entries: Vec<&str> = entries
+        .iter()
+        .filter(|e| !e.is_dir)
+        .map(|e| e.name.as_str())
+        .collect();
+    manifest.canonicalize_references(file_entries.iter().copied())?;
+
+    // Give a specific error for directory references before the generic
+    // unresolved-reference check.
+    let references: Vec<String> = manifest
+        .referenced_entries()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    for reference in &references {
+        if let Some(i) = index.get(reference) {
+            if entries[*i].is_dir {
+                return Err(ZmdError::EntryUnusable {
+                    name: reference.clone(),
+                    reason: "manifest references a directory entry".into(),
+                });
+            }
+        }
+    }
+    manifest.validate_references(file_entries.iter().copied())?;
+
+    // Media and companions MUST be stored.
+    for name in manifest.stored_entries() {
+        let info = index
+            .get(name)
+            .map(|i| &entries[*i])
+            .ok_or_else(|| ZmdError::EntryNotFound(name.to_string()))?;
+        if info.method != Method::Stored {
+            return Err(ZmdError::EntryUnusable {
+                name: name.to_string(),
+                reason: "media entries and companions must use STORE".into(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// A bounded `Read + Seek` view over a byte range of an owned source.
@@ -575,6 +689,58 @@ enum EntryReaderInner<'a, R: Read + Seek> {
     Deflated(ZipFile<'a, R>),
 }
 
+/// Error carried inside `io::Error` by [`EntryReader`] so extraction can map
+/// it back to a structured [`ZmdError`].
+#[derive(Debug)]
+pub(crate) enum EntryReadError {
+    /// A configured limit was exceeded.
+    Limit {
+        /// Limit name.
+        what: &'static str,
+        /// Configured value.
+        limit: u64,
+    },
+    /// The produced size disagrees with the central directory.
+    Size {
+        /// Declared size.
+        declared: u64,
+        /// Produced size.
+        produced: u64,
+        /// True when more than declared was produced.
+        over: bool,
+    },
+}
+
+impl std::fmt::Display for EntryReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EntryReadError::Limit { what, limit } => {
+                write!(f, "resource limit exceeded: {what} (limit {limit})")
+            }
+            EntryReadError::Size {
+                declared,
+                produced,
+                over,
+            } => write!(
+                f,
+                "entry size mismatch: declared {declared}, produced {produced}{}",
+                if *over { " (over)" } else { " (under)" }
+            ),
+        }
+    }
+}
+
+impl std::error::Error for EntryReadError {}
+
+fn entry_io_error(err: EntryReadError) -> io::Error {
+    let kind = match &err {
+        EntryReadError::Limit { .. } => io::ErrorKind::InvalidData,
+        EntryReadError::Size { over: true, .. } => io::ErrorKind::InvalidData,
+        EntryReadError::Size { .. } => io::ErrorKind::UnexpectedEof,
+    };
+    io::Error::new(kind, err)
+}
+
 /// A reader over one entry.
 ///
 /// STORE entries implement [`Seek`] with validated bounds. DEFLATE entries are
@@ -621,14 +787,45 @@ impl<R: Read + Seek> EntryReader<'_, R> {
 
 impl<R: Read + Seek> Read for EntryReader<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            // A zero-length read is a no-op even before EOF.
+            return Ok(0);
+        }
         let n = match &mut self.inner {
             EntryReaderInner::Stored(s) => s.read(buf)?,
             EntryReaderInner::Deflated(z) => z.read(buf)?,
         };
-        self.produced += n as u64;
+        if n == 0 {
+            // EOF: the declared uncompressed size must have been produced.
+            if self.produced != self.len {
+                return Err(entry_io_error(EntryReadError::Size {
+                    declared: self.len,
+                    produced: self.produced,
+                    over: false,
+                }));
+            }
+            return Ok(0);
+        }
+        let next = self
+            .produced
+            .checked_add(n as u64)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "entry size overflow"))?;
+        if next > self.len {
+            // The stream produced more than the central directory declared.
+            return Err(entry_io_error(EntryReadError::Size {
+                declared: self.len,
+                produced: next,
+                over: true,
+            }));
+        }
+        self.produced = next;
         if self.method == Method::Deflated {
             if let Err(e) = self.limits.check_ratio(self.compressed, self.produced) {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, e.to_string()));
+                let (what, limit) = match &e {
+                    ZmdError::LimitExceeded { what, limit } => (*what, *limit),
+                    _ => ("entry decompression", 0),
+                };
+                return Err(entry_io_error(EntryReadError::Limit { what, limit }));
             }
         }
         Ok(n)

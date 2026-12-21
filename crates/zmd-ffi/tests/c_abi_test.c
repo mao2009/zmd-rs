@@ -91,7 +91,20 @@ int main(int argc, char **argv) {
     }
 
     zmd_entry_close(entry);
+
+    /* An entry handle remains valid after the archive is closed. */
+    zmd_entry *entry2 = NULL;
+    if (zmd_entry_open(archive, argv[2], &entry2) != ZMD_OK) {
+        fail("zmd_entry_open second handle");
+    }
     zmd_archive_close(archive);
+    archive = NULL;
+    n = zmd_entry_read(entry2, buffer, sizeof(buffer));
+    if (n < 0) {
+        fail("zmd_entry_read after archive close");
+    }
+    printf("read after archive close: %" PRIdPTR " bytes\n", n);
+    zmd_entry_close(entry2);
 
     /* NULL handling. */
     if (zmd_archive_open(NULL, NULL) != ZMD_ERR_INVALID_ARGUMENT) {

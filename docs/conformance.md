@@ -50,14 +50,14 @@ of conformance to a ratified ZMD 1.0.
 | M20 | 5 | Companion references resolve within the archive relative to the referring file, without escaping. | IMPLEMENTED | `resolve_reference` + `canonicalize_references`; exact root-relative name wins, otherwise the referring-file-relative form is used; `..` escape rejected. |
 | M21 | 6 | All declared entry references exist. | IMPLEMENTED | `Manifest::validate_references` in reader, writer and editor. |
 | M22 | 7 | Reader exposes metadata and media enumeration without reading entire media. | IMPLEMENTED | `probe`, `manifest`, `entries`; `random_access_does_not_read_the_whole_media`. |
-| M23 | 7 | Reader exposes bounded random access to STORE entries. | IMPLEMENTED | `EntryReader` / `DirectEntry` (`Read + Seek`); seek bounds tested. |
+| M23 | 7 | Reader exposes bounded random access to STORE entries. | IMPLEMENTED | `EntryReader` / `DirectEntry` (`Read + Seek`); seek bounds and `read_range` allocation cap tested. |
 | M24 | 7 | Offsets and lengths use overflow-safe arithmetic. | IMPLEMENTED | `checked_add`/`checked_add_signed` in audit, reader, `DirectEntry`. |
 | M25 | 7 | Reads do not cross entry boundaries. | IMPLEMENTED | `SeekableTake` plus explicit bounds; `seek_is_bounded_and_validated`. |
 | M26 | 7 | Normal access does not require full extraction or loading all media into RAM. | IMPLEMENTED | Streaming handles; RSS measurements in `docs/performance.md`. |
-| M27 | 8 | Extraction prevents writes outside the destination, including via existing symlinks. | IMPLEMENTED | `extract` checks each parent with `symlink_metadata`, writes via temp file + rename; `extraction_refuses_symlink_parent`. |
+| M27 | 8 | Extraction prevents writes outside the destination, including via existing symlinks. | IMPLEMENTED | Root/parent symlink checks, hierarchy and collision pre-scan, temp file + rename; tests for symlink parent/root and conflicts. A concurrent-mutation TOCTOU remains out of the documented threat model (#4). |
 | M28 | 10 | Unsupported versions are reported explicitly. | IMPLEMENTED | `ZmdError::UnsupportedVersion`. |
 | M29 | 8 | Reject malformed/ambiguous ZIP structures, out-of-bounds offsets and unsafe paths. | IMPLEMENTED | Audit + `zip` parser; negative tests in `tests/security.rs`. |
-| M30 | 8 | Enforce configurable limits on manifest size, entry count and decompression. | IMPLEMENTED | `Limits` (manifest, entries, JSON depth, total, ratio); configurable via API. |
+| M30 | 8 | Enforce configurable limits on manifest size, entry count and decompression. | IMPLEMENTED | `Limits` (manifest, entries, JSON depth, total, entry, ratio, read_range); pre-checked and enforced while streaming; configurable via API. |
 
 ## SHOULD
 

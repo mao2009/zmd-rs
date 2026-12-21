@@ -95,12 +95,30 @@ been validated against the actual entry set.
 7. **Atomic replacement.** Creation and editing write to a temporary file in
    the destination directory and rename only after success. An existing archive
    is never destroyed by a failed operation.
+8. **One validation path.** Archive opening and `ZmdArchive::validate_manifest`
+   call the same function, so reference resolution, existing references,
+   directory rejection and the media/companion STORE requirement cannot drift
+   after `manifest_mut`.
+9. **Limits before and during I/O.** Extraction pre-checks the declared size,
+   compression ratio and remaining total, then re-checks the actual produced
+   bytes before each chunk is written. `read_range` validates the entry type
+   and offset and applies `max_read_range_bytes` before reserving memory.
+10. **Identity, not paths, in the C ABI.** The FFI keeps a descriptor to the
+    file it audited. Entry handles are `try_clone` duplicates read with
+    positioned I/O (`pread`/`seek_read`), so they survive renames, path
+    replacement and archive close, and have independent logical cursors.
+11. **Declared size is enforced while reading.** The `zip` crate verifies CRC32
+    at EOF but does not enforce the central-directory uncompressed size; the
+    `EntryReader` rejects over- and under-production and reports EOF mismatch.
 
 ## Memory model
 
 - Manifest: bounded by `Limits::max_manifest_bytes` (default 16 MiB).
 - Entry index: one small record per entry, bounded by `Limits::max_entries`.
 - I/O buffers: 256 KiB per active stream.
+- `read_range`: at most `Limits::max_read_range_bytes` (default 64 MiB).
+- No decompressed entry is buffered whole; extraction streams through a
+  256 KiB buffer and a temporary file.
 - Media: never resident; page cache is the OS's business.
 - Compression: `zip`/`flate2` streaming state only.
 

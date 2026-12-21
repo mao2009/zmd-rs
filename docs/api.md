@@ -39,11 +39,21 @@ Key types:
 | `EntryReader<'_, R>` | One entry handle. `Read`; `Seek` for STORE; `Seek` returns `Unsupported` for DEFLATE. |
 | `DirectEntry<R>` | Owned bounded `Read + Seek` over a byte range; independent of the archive. |
 | `Manifest` and friends | Typed manifest model with `extra` maps for unknown fields. |
-| `Limits` | Configurable resource limits (`default()` / `strict()`). |
+| `Limits` | Configurable resource limits (`default()` / `strict()`), including `max_read_range_bytes` and `max_entry_uncompressed`. |
 | `ZmdError` | Structured error enum. |
 
 `read_at(name, offset, buf)` and `read_range(name, offset, len)` open a short
 lived handle per call. For a hot loop, keep an `EntryReader` and seek it.
+
+`read_range` validates the entry type and offset, then bounds the allocation by
+`Limits::max_read_range_bytes` (default 64 MiB, 8 MiB in the strict profile)
+before reserving memory. It refuses DEFLATE entries and directory entries, and
+returns an empty result exactly at EOF. `read_at` and `DirectEntry` are
+unchanged fast paths that use a caller-provided buffer.
+
+Use `open_entry_with_limits(name, limits)` when a caller needs a stricter
+decompression profile than the one used to open the archive. Both the archive
+limits and the supplied limits apply.
 
 ## Writing
 
@@ -68,6 +78,8 @@ fn package(manifest: Manifest) -> zmd_core::Result<()> {
 `ZmdWriter<W: Write + Seek>` is the generic layer; `ArchiveWriter` adds atomic
 file publication. Media/companion roles force STORE. `WriteOptions` controls
 DEFLATE for non-media, overwrite, limits, timestamp and forced ZIP64.
+`add_entry_with_method(..., Some(Method::Deflated))` preserves an existing
+entry's compression when an editor copies it (media still becomes STORE).
 
 ## Editing
 
@@ -87,7 +99,14 @@ fn edit() -> zmd_core::Result<()> {
 
 The editor rebuilds the archive and replaces it atomically. A removal or
 manifest change that would orphan a reference is rejected unless
-`EditOptions::allow_orphan_references` is set.
+`EditOptions::allow_orphan_references` is set. A manifest change that would turn
+an existing DEFLATE entry into media or a companion is also rejected unless the
+entry is replaced in the same edit.
+
+`ZmdArchive::manifest_mut` may leave the manifest temporarily invalid; call
+`validate_manifest(&mut self)` (the same checks as opening an archive,
+including STORE requirements and directory references) before use. Opening an
+archive always validates.
 
 ## Extraction
 
@@ -116,6 +135,13 @@ fn main() -> zmd_core::Result<()> {
     Ok(())
 }
 ```
+
+Extraction applies `ExtractOptions::limits` to the declared size, compression
+ratio and cumulative output *before* writing each chunk, and the archive's own
+limits still apply. File extraction goes through a temporary file in the target
+directory and is persisted only on success, so an existing target is preserved
+on failure. `extract_all` is not transactional: entries already persisted before
+a later failure remain (documented partial-success semantics).
 
 `EntryDigest` contains CRC32 (expected/actual) and SHA-256. SHA-256 is not stored
 in the manifest because the draft does not define a field for it.

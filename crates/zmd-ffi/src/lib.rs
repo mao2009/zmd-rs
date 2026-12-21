@@ -30,9 +30,9 @@ use std::io::{Read, Seek, SeekFrom};
 use std::os::raw::{c_char, c_int, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use zmd_core::manifest::{Manifest, SUPPORTED_SPEC_VERSION};
-use zmd_core::reader::DirectEntry;
 use zmd_core::{Limits, ZmdArchive, ZmdError};
 
 /// Status codes returned by the ABI.
@@ -109,7 +109,9 @@ fn panic_status() -> ZmdStatus {
 /// Opaque archive handle.
 pub struct ZmdArchiveHandle {
     archive: ZmdArchive<File>,
-    path: PathBuf,
+    /// A duplicate of the file descriptor used for the audit. Entry handles
+    /// are derived from this object, never from the path.
+    file: File,
     file_len: u64,
     modified: Option<std::time::SystemTime>,
     manifest_json: CString,
@@ -120,8 +122,104 @@ pub struct ZmdArchiveHandle {
 
 /// Opaque entry handle.
 pub struct ZmdEntryHandle {
-    entry: DirectEntry<File>,
+    entry: PositionedEntry,
     name: CString,
+}
+
+/// Bounded random-access view using positioned I/O.
+///
+/// `File::try_clone` duplicates the descriptor but shares the file offset on
+/// Unix. Positioned reads (`pread`/`seek_read`) ignore that shared offset, so
+/// several handles have independent logical cursors while all refer to the
+/// same open file description. This is why positioned I/O is used instead of
+/// `seek` + `read` on a cloned file.
+struct PositionedEntry {
+    file: File,
+    start: u64,
+    len: u64,
+    pos: u64,
+}
+
+impl PositionedEntry {
+    fn new(file: File, start: u64, len: u64) -> Result<Self, ZmdError> {
+        start
+            .checked_add(len)
+            .ok_or_else(|| ZmdError::EntryUnusable {
+                name: "<ffi>".into(),
+                reason: "entry range overflows u64".into(),
+            })?;
+        Ok(Self {
+            file,
+            start,
+            len,
+            pos: 0,
+        })
+    }
+
+    fn len(&self) -> u64 {
+        self.len
+    }
+}
+
+impl Read for PositionedEntry {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let remaining = self.len - self.pos;
+        if remaining == 0 {
+            return Ok(0);
+        }
+        let max = std::cmp::min(remaining, buf.len() as u64) as usize;
+        let offset = self.start.checked_add(self.pos).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "offset overflow")
+        })?;
+        #[cfg(unix)]
+        let n = {
+            use std::os::unix::fs::FileExt;
+            self.file.read_at(&mut buf[..max], offset)?
+        };
+        #[cfg(windows)]
+        let n = {
+            use std::os::windows::fs::FileExt;
+            self.file.seek_read(&mut buf[..max], offset)?
+        };
+        #[cfg(not(any(unix, windows)))]
+        let n = {
+            // Fallback for other targets: the shared file offset is used.
+            // This is not safe for concurrent handles; documented.
+            self.file.seek(SeekFrom::Start(offset))?;
+            self.file.read(&mut buf[..max])?
+        };
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "file is shorter than the audited entry",
+            ));
+        }
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for PositionedEntry {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        let target = match pos {
+            SeekFrom::Start(offset) => Some(offset),
+            SeekFrom::End(offset) => self.len.checked_add_signed(offset),
+            SeekFrom::Current(offset) => self.pos.checked_add_signed(offset),
+        };
+        let target = target
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid seek"))?;
+        if target > self.len {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "seek beyond the end of the entry",
+            ));
+        }
+        self.pos = target;
+        Ok(target)
+    }
 }
 
 fn path_from_c(path: *const c_char) -> Result<PathBuf, ZmdStatus> {
@@ -168,8 +266,17 @@ fn probe_json(archive: &ZmdArchive<File>) -> CString {
 /// Library version as a static NUL-terminated string.
 #[no_mangle]
 pub extern "C" fn zmd_version_string() -> *const c_char {
-    static VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (ZMD spec 0.1.0-draft)\0");
-    VERSION.as_ptr() as *const c_char
+    static VERSION: OnceLock<CString> = OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            CString::new(format!(
+                "{} (ZMD spec {})",
+                env!("CARGO_PKG_VERSION"),
+                SUPPORTED_SPEC_VERSION
+            ))
+            .unwrap_or_else(|_| CString::new("zmd").unwrap())
+        })
+        .as_ptr()
 }
 
 /// Specification version implemented by this library (borrowed string).
@@ -220,9 +327,39 @@ pub unsafe extern "C" fn zmd_archive_open(
             Ok(path) => path,
             Err(status) => return status,
         };
-        match ZmdArchive::open_with_limits(&path, Limits::default()) {
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            Err(err) => {
+                set_error(ZmdStatus::Io, err.to_string());
+                return ZmdStatus::Io;
+            }
+        };
+        // Keep a descriptor to the exact file object that was audited. Entry
+        // handles are derived from it with positioned I/O; the path is never
+        // reopened.
+        let file_for_entries = match file.try_clone() {
+            Ok(file) => file,
+            Err(err) => {
+                set_error(ZmdStatus::Io, err.to_string());
+                return ZmdStatus::Io;
+            }
+        };
+        let meta = match file_for_entries.metadata() {
+            Ok(meta) => meta,
+            Err(err) => {
+                set_error(ZmdStatus::Io, err.to_string());
+                return ZmdStatus::Io;
+            }
+        };
+        let modified = match meta.modified() {
+            Ok(time) => time,
+            Err(err) => {
+                set_error(ZmdStatus::Io, err.to_string());
+                return ZmdStatus::Io;
+            }
+        };
+        match ZmdArchive::from_source(file, Limits::default()) {
             Ok(archive) => {
-                let meta = std::fs::metadata(&path).ok();
                 let manifest_json = manifest_json(archive.manifest());
                 let probe_json = probe_json(&archive);
                 let media_json = archive.manifest().media.iter().map(json_string).collect();
@@ -235,9 +372,9 @@ pub unsafe extern "C" fn zmd_archive_open(
                 );
                 let handle = Box::new(ZmdArchiveHandle {
                     archive,
-                    path,
-                    file_len: meta.as_ref().map(|m| m.len()).unwrap_or(0),
-                    modified: meta.and_then(|m| m.modified().ok()),
+                    file: file_for_entries,
+                    file_len: meta.len(),
+                    modified: Some(modified),
                     manifest_json,
                     probe_json,
                     media_json,
@@ -411,21 +548,37 @@ pub unsafe extern "C" fn zmd_entry_open(
             Ok(span) => span,
             Err(err) => return record_err(&err),
         };
-        let file = match File::open(&handle.path) {
+        // Duplicate the audited descriptor. Positioned I/O below ignores the
+        // shared file offset, so handles stay independent.
+        let file = match handle.file.try_clone() {
             Ok(file) => file,
             Err(err) => {
                 set_error(ZmdStatus::Io, err.to_string());
                 return ZmdStatus::Io;
             }
         };
-        // Detect a file changed after the archive was opened.
-        if let Ok(meta) = file.metadata() {
-            if meta.len() != handle.file_len || meta.modified().ok() != handle.modified {
-                set_error(ZmdStatus::Integrity, "archive changed after it was opened");
-                return ZmdStatus::Integrity;
+        let meta = match file.metadata() {
+            Ok(meta) => meta,
+            Err(err) => {
+                set_error(ZmdStatus::Io, err.to_string());
+                return ZmdStatus::Io;
             }
+        };
+        // Best-effort detection of in-place modification or truncation since
+        // the archive was audited. A path-level replacement does not affect
+        // this descriptor and is intentionally not an error.
+        if meta.len() != handle.file_len || meta.modified().ok() != handle.modified {
+            set_error(
+                ZmdStatus::Integrity,
+                "archive was modified or truncated after it was opened",
+            );
+            return ZmdStatus::Integrity;
         }
-        match DirectEntry::new(file, start, len) {
+        if start.checked_add(len).is_none_or(|end| end > meta.len()) {
+            set_error(ZmdStatus::Integrity, "entry range exceeds the file");
+            return ZmdStatus::Integrity;
+        }
+        match PositionedEntry::new(file, start, len) {
             Ok(entry) => {
                 let handle = ZmdEntryHandle {
                     entry,
@@ -495,6 +648,10 @@ pub unsafe extern "C" fn zmd_entry_read(
     let result = catch_unwind(AssertUnwindSafe(|| {
         if entry.is_null() || (buf.is_null() && len != 0) {
             set_error(ZmdStatus::InvalidArgument, "entry or buffer is NULL");
+            return -1;
+        }
+        if len > isize::MAX as usize {
+            set_error(ZmdStatus::InvalidArgument, "len exceeds isize::MAX");
             return -1;
         }
         if len == 0 {
@@ -586,4 +743,235 @@ pub extern "C" fn zmd_last_error_code() -> ZmdStatus {
             .map(|(code, _)| *code)
             .unwrap_or(ZmdStatus::Ok)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    use zmd_core::manifest::{Game, Manifest, Media};
+    use zmd_core::writer::{ArchiveWriter, EntryRole, WriteOptions};
+
+    fn manifest() -> Manifest {
+        let mut titles = BTreeMap::new();
+        titles.insert("en".to_string(), "FFI Test".to_string());
+        Manifest {
+            format: "ZMD".into(),
+            version: "0.1.0-draft".into(),
+            game: Game {
+                platform: "ps1".into(),
+                titles,
+                alternative_titles: Default::default(),
+                regions: vec![],
+                languages: vec![],
+                release_date: None,
+                developers: vec![],
+                publishers: vec![],
+                genres: vec![],
+                descriptions: Default::default(),
+                product_codes: vec![],
+                players: None,
+                ratings: vec![],
+                external_ids: Default::default(),
+                extra: Default::default(),
+            },
+            media: vec![Media {
+                id: "disc1".into(),
+                media_type: "optical-disc".into(),
+                format: "bin-cue".into(),
+                entry: "media/disc1.bin".into(),
+                files: vec![],
+                sequence: Some(1),
+                label: None,
+                role: None,
+                extra: Default::default(),
+            }],
+            manuals: vec![],
+            assets: vec![],
+            documents: vec![],
+            dependencies: vec![],
+            extensions: Default::default(),
+            extra: Default::default(),
+        }
+    }
+
+    fn write_archive(path: &Path, entries: &[(&str, &[u8])]) {
+        let mut writer = ArchiveWriter::create(path, manifest(), WriteOptions::default()).unwrap();
+        for (name, data) in entries {
+            let role = if *name == "media/disc1.bin" {
+                EntryRole::Media
+            } else {
+                EntryRole::Other
+            };
+            writer
+                .add_entry(name, *data, Some(data.len() as u64), role)
+                .unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    fn open(path: &Path) -> *mut ZmdArchiveHandle {
+        let c = CString::new(path.to_str().unwrap()).unwrap();
+        let mut out = std::ptr::null_mut();
+        let status = unsafe { zmd_archive_open(c.as_ptr(), &mut out) };
+        assert_eq!(status, ZmdStatus::Ok, "{:?}", last_error());
+        out
+    }
+
+    fn open_entry(archive: *const ZmdArchiveHandle, name: &str) -> *mut ZmdEntryHandle {
+        let c = CString::new(name).unwrap();
+        let mut out = std::ptr::null_mut();
+        let status = unsafe { zmd_entry_open(archive, c.as_ptr(), &mut out) };
+        assert_eq!(status, ZmdStatus::Ok, "{:?}", last_error());
+        out
+    }
+
+    fn last_error() -> Option<String> {
+        unsafe {
+            let ptr = zmd_last_error_message();
+            if ptr.is_null() {
+                None
+            } else {
+                Some(CStr::from_ptr(ptr).to_string_lossy().into_owned())
+            }
+        }
+    }
+
+    fn read_all(entry: *mut ZmdEntryHandle) -> Vec<u8> {
+        let size = unsafe { zmd_entry_size(entry) } as usize;
+        let mut buf = vec![0u8; size];
+        let n = unsafe { zmd_entry_read(entry, buf.as_mut_ptr() as *mut c_void, buf.len()) };
+        assert_eq!(n, size as isize, "{:?}", last_error());
+        buf
+    }
+
+    #[test]
+    fn entry_survives_archive_close_and_path_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.zmd");
+        let data1 = vec![0x11u8; 4096];
+        write_archive(&path, &[("media/disc1.bin", &data1)]);
+
+        let archive = open(&path);
+        let entry = open_entry(archive, "media/disc1.bin");
+
+        // Replace the path with a different archive of the same size.
+        let moved = dir.path().join("moved.zmd");
+        std::fs::rename(&path, &moved).unwrap();
+        let data2 = vec![0x22u8; 4096];
+        write_archive(&path, &[("media/disc1.bin", &data2)]);
+
+        // The archive handle may be closed before the entry is read.
+        unsafe { zmd_archive_close(archive) };
+        assert_eq!(read_all(entry), data1);
+        unsafe { zmd_entry_close(entry) };
+    }
+
+    #[test]
+    fn entry_handles_have_independent_cursors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.zmd");
+        let a = (0..4096).map(|i| i as u8).collect::<Vec<_>>();
+        let b = (0..8192).map(|i| (i * 3) as u8).collect::<Vec<_>>();
+        write_archive(&path, &[("media/disc1.bin", &a), ("docs/b.bin", &b)]);
+        let archive = open(&path);
+        let ea = open_entry(archive, "media/disc1.bin");
+        let eb = open_entry(archive, "docs/b.bin");
+
+        let mut buf = [0u8; 16];
+        unsafe { zmd_entry_read(ea, buf.as_mut_ptr() as *mut c_void, 16) };
+        assert_eq!(&buf, &a[..16]);
+        unsafe { zmd_entry_read(eb, buf.as_mut_ptr() as *mut c_void, 16) };
+        assert_eq!(&buf, &b[..16]);
+        unsafe { zmd_entry_seek(ea, 1000, libc::SEEK_SET) };
+        unsafe { zmd_entry_read(ea, buf.as_mut_ptr() as *mut c_void, 16) };
+        assert_eq!(&buf, &a[1000..1016]);
+        // eb's cursor was not affected by ea's seek.
+        unsafe { zmd_entry_read(eb, buf.as_mut_ptr() as *mut c_void, 16) };
+        assert_eq!(&buf, &b[16..32]);
+
+        unsafe { zmd_entry_close(ea) };
+        unsafe { zmd_entry_close(eb) };
+        unsafe { zmd_archive_close(archive) };
+    }
+
+    #[test]
+    fn entry_handles_can_be_read_in_parallel() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.zmd");
+        let data = (0..1_000_000).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+        write_archive(&path, &[("media/disc1.bin", &data)]);
+        let archive = open(&path);
+        // Boxes are Send when the handle is Send; each box is used by exactly
+        // one thread.
+        let e1 = unsafe { Box::from_raw(open_entry(archive, "media/disc1.bin")) };
+        let e2 = unsafe { Box::from_raw(open_entry(archive, "media/disc1.bin")) };
+        unsafe { zmd_archive_close(archive) };
+
+        let expected1 = data.clone();
+        let expected2 = data.clone();
+        let t1 = std::thread::spawn(move || {
+            let mut e1 = e1;
+            let got = read_all(&mut *e1);
+            assert_eq!(got, expected1);
+        });
+        let t2 = std::thread::spawn(move || {
+            let mut e2 = e2;
+            let got = read_all(&mut *e2);
+            assert_eq!(got, expected2);
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+    }
+
+    #[test]
+    fn truncation_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.zmd");
+        let data = vec![7u8; 100_000];
+        write_archive(&path, &[("media/disc1.bin", &data)]);
+        let archive = open(&path);
+        let entry = open_entry(archive, "media/disc1.bin");
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(100).unwrap();
+        let mut buf = [0u8; 4096];
+        let mut saw_error = false;
+        for _ in 0..4 {
+            let n = unsafe { zmd_entry_read(entry, buf.as_mut_ptr() as *mut c_void, buf.len()) };
+            if n == -1 {
+                saw_error = true;
+                break;
+            }
+        }
+        assert!(saw_error, "truncated entry must eventually report an error");
+        unsafe { zmd_entry_close(entry) };
+        unsafe { zmd_archive_close(archive) };
+    }
+
+    #[test]
+    fn relative_path_open_is_independent_of_cwd() {
+        struct CwdGuard(std::path::PathBuf);
+        impl Drop for CwdGuard {
+            fn drop(&mut self) {
+                let _ = std::env::set_current_dir(&self.0);
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.zmd");
+        let data = vec![3u8; 2048];
+        write_archive(&path, &[("media/disc1.bin", &data)]);
+
+        let cwd = std::env::current_dir().unwrap();
+        let _guard = CwdGuard(cwd);
+        std::env::set_current_dir(dir.path()).unwrap();
+        let archive = open(Path::new("game.zmd"));
+        std::env::set_current_dir("/").unwrap();
+        let entry = open_entry(archive, "media/disc1.bin");
+        assert_eq!(read_all(entry), data);
+        unsafe { zmd_entry_close(entry) };
+        unsafe { zmd_archive_close(archive) };
+    }
 }

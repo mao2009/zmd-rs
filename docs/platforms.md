@@ -9,6 +9,7 @@ below were **compile-checked only** in this environment.
 | `x86_64-pc-windows-gnu` | `cargo check --workspace --all-targets` | no | No Windows runtime available. Path semantics, FFI linking and `NamedTempFile` rename behaviour unverified. |
 | `x86_64-apple-darwin` | `cargo check --workspace --all-targets` | no | No macOS runtime available. Case-insensitive filesystem behaviour unverified. |
 | `aarch64-linux-android` | `cargo check --workspace --all-targets` | no | No Android NDK link, device or emulator test. File-descriptor based entry access is designed for this use but unverified. |
+| `i686-unknown-linux-gnu` | `cargo check --workspace --all-targets` | no | 32-bit `usize` conversion paths compile; no 32-bit runtime test (no multilib environment). |
 
 Commands used:
 

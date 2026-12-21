@@ -50,7 +50,13 @@ limits or open specification questions, not hidden failures.
   writing, but a concurrent attacker who can modify the destination between the
   check and the file creation is outside the documented threat model. The final
   rename does not follow a last-component symlink. A future version could use
-  `openat`-style directory handles.
+  `openat`-style directory handles (tracked as #4).
+- **Extraction is not transactional.** `extract_all` persists each file as it
+  completes; on a later error, earlier files remain. Existing targets are never
+  replaced on failure, and each file is all-or-nothing.
+- **`read_range` has a configurable ceiling.** `Limits::max_read_range_bytes`
+  (default 64 MiB) bounds one allocation. `read_at`/`DirectEntry` with a
+  caller-provided buffer are the unbounded fast paths.
 - **Windows reserved names.** `CON`, `NUL`, `AUX`, and trailing dots/spaces are
   not filtered from entry names. Windows runtime is unverified; extraction on
   Windows needs this hardening before it can be supported.

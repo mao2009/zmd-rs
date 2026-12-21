@@ -10,8 +10,12 @@ manifest, entry names and entry data) and may also control files that already
 exist in an extraction destination.
 
 Out of scope: a compromised host OS, a malicious consumer that interprets media
-data, and authenticity (ZMD has no signature scheme in the draft - CRC32 and
-SHA-256 detect corruption, not forgery).
+data, authenticity (ZMD has no signature scheme in the draft - CRC32 and
+SHA-256 detect corruption, not forgery), and a concurrent attacker who can
+modify the extraction destination *between* the symlink checks and the file
+creation. The final rename does not follow a last-component symlink, but a
+fully race-free extractor needs directory-relative (`openat`) operations; this
+is tracked as a follow-up rather than claimed as solved.
 
 ## Controls
 
@@ -48,14 +52,28 @@ The `zip` crate then parses the archive; its errors are propagated.
 - 64-bit offsets and lengths with checked arithmetic.
 - Reads are bounded by the entry length (no crossing into neighbours).
 - Seeks outside an entry are rejected.
-- STORE random access does not verify CRC32; `verify` does. This is documented
-  instead of being implied.
+- `read_range` validates the entry type, seekability and offset, and applies
+  `Limits::max_read_range_bytes` before allocating. Allocation uses
+  `try_reserve_exact` and reports `AllocationFailed` instead of assuming that
+  OOM can be fully prevented.
+- STORE random access does not verify CRC32; `verify` does. Sequential
+  extraction does verify CRC32 and the declared size.
+- DEFLATE streams are checked against the declared uncompressed size and
+  rejected on over- or under-production; CRC32 is checked by the ZIP layer at
+  EOF.
+- A manifest mutation does not silently relax conformance: `validate_manifest`
+  re-runs reference, directory and STORE checks.
 
 ### Extraction
 
-- Destination root is canonicalized.
+- A destination root that is itself a symlink or a non-directory is rejected;
+  otherwise the root is canonicalized.
 - Every parent component is checked with `symlink_metadata`; symlinks and
   non-directories are rejected before writing.
+- File/directory hierarchy conflicts and case/NFC collisions are rejected
+  before anything is written.
+- On Windows, reserved device names, trailing dots/spaces and alternate data
+  streams are rejected (compiled but not runtime-tested).
 - Final components that are symlinks, directories or special files are
   rejected.
 - Data is written to a temporary file in the final directory and renamed, so a
@@ -64,6 +82,19 @@ The `zip` crate then parses the archive; its errors are propagated.
 - No-overwrite is the default (`persist_noclobber`).
 - Case and Unicode normalization collisions are rejected before extraction.
 - No archive permissions are applied to extracted files.
+- `extract_all` is not transactional: files persisted before a later failure
+  remain. Each individual file is all-or-nothing and existing targets are
+  preserved on failure.
+
+### C ABI file identity
+
+- The archive handle keeps a descriptor to the exact file that was audited.
+- Entry handles are descriptor duplicates read with positioned I/O. Renames,
+  atomic path replacement and working-directory changes cannot redirect them.
+- In-place modification/truncation after open is detected best-effort at entry
+  open (length + mtime) and by short reads. Concurrent in-place writes after
+  that are not prevented.
+- Entry handles outlive the archive handle and have independent cursors.
 
 ### Resource limits
 

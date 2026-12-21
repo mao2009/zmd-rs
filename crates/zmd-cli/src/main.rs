@@ -470,7 +470,7 @@ fn cmd_extract(args: ExtractArgs) -> Result<u8> {
 }
 
 fn cmd_validate(args: ArchiveArgs) -> Result<u8> {
-    let archive = ZmdArchive::open(&args.archive)?;
+    let mut archive = ZmdArchive::open(&args.archive)?;
     archive.validate_manifest()?;
     if args.json {
         print_json(json!({

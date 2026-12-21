@@ -222,6 +222,25 @@ impl ArchiveEditor {
                 .map_err(|e| ZmdError::Manifest(format!("edit would break a reference: {e}")))?;
         }
 
+        // A manifest change may turn an existing DEFLATE entry into media or
+        // a companion. Reject that unless the entry is replaced/added in the
+        // same edit (which rewrites it as STORE) instead of silently
+        // recompressing it.
+        for name in manifest.stored_entries() {
+            if added_names.contains(name) || replaced.contains(name) {
+                continue;
+            }
+            if let Some(info) = self.archive.entry_info(name) {
+                if info.method != crate::reader::Method::Stored {
+                    return Err(ZmdError::EntryUnusable {
+                        name: name.to_string(),
+                        reason: "media entries and companions must use STORE; replace the entry explicitly"
+                            .into(),
+                    });
+                }
+            }
+        }
+
         let mut options = self.options.write.clone();
         options.overwrite = true;
         let mut writer = ArchiveWriter::create(&self.target, manifest.clone(), options)?;
@@ -242,7 +261,13 @@ impl ArchiveEditor {
                 continue;
             }
             let mut reader = self.archive.open_entry(&info.name)?;
-            writer.add_entry(&info.name, &mut reader, Some(info.size), role)?;
+            writer.add_entry_with_method(
+                &info.name,
+                &mut reader,
+                Some(info.size),
+                role,
+                Some(info.method),
+            )?;
         }
 
         let mut added = Vec::new();
