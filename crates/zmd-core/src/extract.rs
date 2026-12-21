@@ -1,7 +1,10 @@
 //! Secure extraction.
 //!
-//! Extraction never writes outside the destination, even when the archive
-//! contains hostile names or when the destination already contains symlinks.
+//! Extraction never writes outside the destination for a hostile *archive* or
+//! for *pre-existing* files in the destination: no symlink below the resolved
+//! destination root is followed. A concurrent process that mutates the
+//! destination during extraction is outside this threat model (see
+//! `docs/security.md` and issue #4).
 //! Each file is written to a temporary file in its final directory and then
 //! atomically renamed, so a truncated extraction cannot leave a half-written
 //! media image behind.
@@ -164,7 +167,10 @@ pub fn extract_entry<R: Read + Seek>(
     options: &ExtractOptions,
 ) -> Result<ExtractedFile> {
     let dest = dest.as_ref();
-    let parent = dest.parent().unwrap_or_else(|| Path::new("."));
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let root = prepare_root(parent)?;
     let file_name = dest
         .file_name()

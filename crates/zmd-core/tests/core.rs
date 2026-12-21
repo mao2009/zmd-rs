@@ -1386,14 +1386,25 @@ fn extract_entry_relative_and_dot_paths() {
     )
     .unwrap();
     assert_eq!(std::fs::read("relative.bin").unwrap().len(), 1000);
+    // A bare file name (parent is the empty path) works too.
+    extract_entry_to_path(
+        &mut archive,
+        "media/disc2.bin",
+        "bare.bin",
+        &ExtractOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read("bare.bin").unwrap().len(), 2000);
     // A directory destination without a file name is rejected.
-    assert!(extract_entry_to_path(
+    let err = extract_entry_to_path(
         &mut archive,
         "media/disc2.bin",
         ".",
-        &ExtractOptions::default()
+        &ExtractOptions::default(),
     )
-    .is_err());
+    .err()
+    .unwrap();
+    assert!(matches!(err, ZmdError::UnsafeDestination { .. }), "{err:?}");
 }
 
 fn assert_poisoned(reader: &mut zmd_core::EntryReader<'_, Cursor<Vec<u8>>>) {

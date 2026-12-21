@@ -1,8 +1,12 @@
 # unsafe audit (zmd-ffi)
 
 Generated occurrence table: `python3 scripts/unsafe-audit.py` at this HEAD.
-`zmd-core` is `#![forbid(unsafe_code)]`; every `unsafe` occurrence in the
-workspace is in `crates/zmd-ffi/src/lib.rs`.
+`zmd-core`'s library target is `#![forbid(unsafe_code)]`; every `unsafe`
+occurrence in the `zmd-ffi` library target is catalogued here. Two other
+targets also contain `unsafe` and are **not** covered by the Miri run:
+`crates/zmd-core/tests/allocation.rs` (a test-only `GlobalAlloc` forwarding
+wrapper) and `crates/zmd-ffi/examples/ffi_bench.rs` (benchmark calls to the C
+ABI).
 
 ## Miri result
 
@@ -27,7 +31,9 @@ workspace is in `crates/zmd-ffi/src/lib.rs`.
 - Unresolved: **0**.
 
 Miri is evidence against UB in the exercised paths, not a proof for the whole
-C ABI.
+C ABI. Miri runs on the Linux host, so `#[cfg(windows)]` code (the cursor lock
+and `seek_read`) and the non-Unix fallback are not interpreted by Miri; Windows
+correctness there rests on the `windows-latest` CI tests.
 
 ## Category judgement
 
@@ -116,20 +122,20 @@ absence, and the count is re-checked at the final HEAD in `docs/analyzers.md`.
 | 935 | T | test-only call with valid pointers |
 | 937 | T | test-only call with valid pointers |
 | 938 | T | test-only call with valid pointers |
-| 955 | T | test-only call with valid pointers |
-| 956 | T | test-only call with valid pointers |
-| 957 | T | test-only call with valid pointers |
-| 977 | T | test-only call with valid pointers |
-| 979 | T | test-only call with valid pointers |
-| 998 | T | test-only call with valid pointers |
-| 1005 | T | test-only call with valid pointers |
-| 1006 | T | test-only call with valid pointers |
-| 1007 | T | test-only call with valid pointers |
-| 1019 | T | test-only call with valid pointers |
-| 1020 | T | test-only call with valid pointers |
-| 1021 | T | test-only call with valid pointers |
-| 1052 | T | test-only call with valid pointers |
-| 1059 | T | test-only call with valid pointers |
-| 1060 | T | test-only call with valid pointers |
-| 1084 | T | test-only call with valid pointers |
-| 1085 | T | test-only call with valid pointers |
+| 958 | T | test-only call with valid pointers |
+| 959 | T | test-only call with valid pointers |
+| 960 | T | test-only call with valid pointers |
+| 980 | T | test-only call with valid pointers |
+| 982 | T | test-only call with valid pointers |
+| 1001 | T | test-only call with valid pointers |
+| 1008 | T | test-only call with valid pointers |
+| 1009 | T | test-only call with valid pointers |
+| 1010 | T | test-only call with valid pointers |
+| 1022 | T | test-only call with valid pointers |
+| 1023 | T | test-only call with valid pointers |
+| 1024 | T | test-only call with valid pointers |
+| 1055 | T | test-only call with valid pointers |
+| 1062 | T | test-only call with valid pointers |
+| 1063 | T | test-only call with valid pointers |
+| 1087 | T | test-only call with valid pointers |
+| 1088 | T | test-only call with valid pointers |

@@ -59,7 +59,7 @@ limits or open specification questions, not hidden failures.
   caller-provided buffer are the unbounded fast paths.
 - **Windows reserved names.** `CON`, `NUL`, `AUX`, trailing dots/spaces and
   alternate data stream syntax are rejected by extraction code compiled for
-  Windows. Windows runtime is still unverified.
+  Windows. Windows runtime tests run in CI; macOS/Android runtime is unverified.
 
 ## Unverified / blocked by environment
 
@@ -72,8 +72,8 @@ limits or open specification questions, not hidden failures.
 - **Real PS1 media / CHD with PCSX ReARMed or RetroArch**: no real media,
   BIOS or emulator environment was available. All media tests use synthetic
   data and are labelled as such.
-- **Fuzzing**: three libFuzzer targets ran for 15 minutes each with 0
-  crashes (see [`fuzzing.md`](fuzzing.md)). This is bounded evidence, not proof
+- **Fuzzing**: six libFuzzer targets are defined and four were run for 15 minutes each
+  with 0 crashes (see [`fuzzing.md`](fuzzing.md)). This is bounded evidence, not proof
   of absence; longer runs remain useful.
 - **Analyzer coverage**: the analyzer-rs gates run (see
   [`analyzers.md`](analyzers.md)), but architecture analysis is incomplete for

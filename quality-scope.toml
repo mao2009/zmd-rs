@@ -24,6 +24,7 @@ allowed_paths = [
   "architecture.contract.json",
   "documentation.contract.json",
   "quality-scope.toml",
+  "deny.toml",
   ".gitignore",
 ]
 forbidden_paths = ["LICENSE"]

@@ -63,7 +63,7 @@ structures, it does not duplicate decompression.
 - **`criterion`**: considered for benchmarks; the v0.1.0 harness is a small
   deterministic example (`examples/bench.rs`) that also reports RSS, which
   criterion does not. Criterion remains an option for later work.
-- **`cargo-fuzz`**: adopted for the three targets in `fuzz/`; 15-minute runs
+- **`cargo-fuzz`**: adopted for the six targets in `fuzz/`; 15-minute runs
   are recorded in `docs/fuzzing.md`.
 - **`jsonschema`**: no official ZMD schema exists to validate against, so the
   crate was not adopted. Internal typed validation is used instead.

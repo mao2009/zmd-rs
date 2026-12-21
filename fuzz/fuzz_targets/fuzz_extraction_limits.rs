@@ -13,12 +13,16 @@ use zmd_core::{Limits, ZmdArchive};
 #[derive(Default)]
 struct CountingWriter {
     bytes: u64,
+    attempted: u64,
     hard_cap: u64,
 }
 
 impl Write for CountingWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let next = self.bytes + buf.len() as u64;
+        // Record the attempt even when the hard cap rejects it, so an
+        // over-limit write cannot hide behind the error return.
+        self.attempted = self.attempted.saturating_add(buf.len() as u64);
         if next > self.hard_cap {
             return Err(std::io::Error::other("hard cap"));
         }
@@ -73,14 +77,15 @@ fuzz_target!(|data: &[u8]| {
         .unwrap_or(8 * 1024 * 1024);
     let mut writer = CountingWriter {
         bytes: 0,
+        attempted: 0,
         hard_cap,
     };
     let result = archive.extract_entry_with_limits(fixture::DOC_NAME, &mut writer, &limits);
     if let Some(limit) = max_entry {
-        assert!(writer.bytes <= limit, "{} > entry limit {limit}", writer.bytes);
+        assert!(writer.attempted <= limit, "{} > entry limit {limit}", writer.attempted);
     }
     if let Some(limit) = total {
-        assert!(writer.bytes <= limit, "{} > total limit {limit}", writer.bytes);
+        assert!(writer.attempted <= limit, "{} > total limit {limit}", writer.attempted);
     }
     let _ = result;
 

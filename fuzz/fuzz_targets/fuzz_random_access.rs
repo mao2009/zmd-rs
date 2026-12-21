@@ -62,7 +62,8 @@ fuzz_target!(|data: &[u8]| {
                         reader.seek(SeekFrom::Start(offset)).unwrap();
                         let mut buf = vec![0u8; length];
                         let n = reader.read(&mut buf).unwrap();
-                        let end = usize::min(offset as usize + length, media.len());
+                        // A read may legally return fewer bytes.
+                        let end = usize::min(offset as usize + n, media.len());
                         assert_eq!(&buf[..n], &media[offset as usize..end]);
                     } else {
                         assert!(reader.seek(SeekFrom::Start(offset)).is_err());

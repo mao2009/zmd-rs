@@ -126,8 +126,8 @@ never collected into memory.
 
 ## Miri
 
-`cargo +nightly miri test -p zmd-ffi -- --test-threads=1` with
-`MIRIFLAGS=-Zmiri-disable-isolation` passes 10/10 tests with no UB and no leaks.
+`MIRIFLAGS=-Zmiri-disable-isolation cargo +nightly miri test -p zmd-ffi --
+--test-threads=1` passes 10/10 tests with no UB and no leaks.
 An earlier Miri run reported leak errors; the root cause was test code that
 assumed `read` always fills the buffer, panicking before the C handles were
 closed. The tests now loop on short reads. No implementation leak or ownership
@@ -140,9 +140,9 @@ encryption, unsupported methods, local/central mismatch, overlapping ranges,
 entry-count mismatch, CRC corruption, symlink-parent extraction and bounded
 seeks. See `crates/zmd-core/tests/security.rs`.
 
-Not covered: unbounded fuzzing (three 15-minute libFuzzer runs with 0 crashes
-are recorded in `docs/fuzzing.md`), and Windows/macOS/Android path semantics at
-runtime.
+Not covered: unbounded fuzzing (six targets are defined and four 15-minute
+libFuzzer runs with 0 crashes are recorded in `docs/fuzzing.md`), and
+macOS/Android path semantics at runtime. Windows runtime tests run in CI.
 
 ## Dependency advisories
 
