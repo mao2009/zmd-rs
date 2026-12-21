@@ -66,8 +66,12 @@ The `zip` crate then parses the archive; its errors are propagated.
 
 ### Extraction
 
-- A destination root that is itself a symlink or a non-directory is rejected;
-  otherwise the root is canonicalized.
+- The immediate destination root (the directory for `extract_all`, the parent
+  directory for `extract_entry`) must not be a symlink or a non-directory.
+  Ancestors are resolved once by `canonicalize` (they may legitimately be
+  symlinks, e.g. `/tmp` on some systems); no symlink below the resolved root is
+  followed. `extract_all` and `extract_entry` use the same rule.
+- Single-file extraction does not lossily convert a non-UTF-8 OS file name.
 - Every parent component is checked with `symlink_metadata`; symlinks and
   non-directories are rejected before writing.
 - File/directory hierarchy conflicts and case/NFC collisions are rejected
@@ -119,6 +123,15 @@ untrusted uploads.
 point that runs fallible Rust logic (open, read, seek, JSON accessors). Simple
 accessors and close functions have no fallible logic today. Media is streamed,
 never collected into memory.
+
+## Miri
+
+`cargo +nightly miri test -p zmd-ffi -- --test-threads=1` with
+`MIRIFLAGS=-Zmiri-disable-isolation` passes 10/10 tests with no UB and no leaks.
+An earlier Miri run reported leak errors; the root cause was test code that
+assumed `read` always fills the buffer, panicking before the C handles were
+closed. The tests now loop on short reads. No implementation leak or ownership
+defect was found. See `docs/unsafe-audit.md`.
 
 ## Verification status
 

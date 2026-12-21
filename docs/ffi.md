@@ -57,14 +57,24 @@ cc -I crates/zmd-ffi/include app.c target/release/libzmd.a -lpthread -ldl -lm
 ## File identity
 
 The archive handle keeps a descriptor to the exact file object that was
-audited. Entry handles duplicate that descriptor and use positioned I/O
-(`pread` on Unix, `seek_read` on Windows), so:
+audited. Entry handles duplicate that descriptor and read at explicit offsets.
+On Unix this is `pread`, which does not touch the shared file offset. On Windows
+the standard library's `seek_read` is documented to **affect the file cursor**,
+and duplicated handles share that cursor, so every positioned read from one
+archive is serialized by a shared mutex; each handle still has its own logical
+position. A non-Unix fallback that uses `seek` + `read` is serialized the same
+way. Therefore:
 
 - renaming or atomically replacing the path after open does not redirect reads;
 - changing the process working directory has no effect;
-- each entry handle has its own logical cursor even though duplicated
-  descriptors share a file offset;
-- several entry handles can be read in parallel.
+- each entry handle has its own logical cursor;
+- several entry handles can be used in parallel (on Windows they are serialized
+  inside one positioned read at a time, not for the whole operation).
+
+Windows cursor semantics were confirmed from the Rust standard library
+documentation. Windows runtime tests run in CI (`windows-latest`); local
+development is Linux. Until that job is green, Windows runtime behaviour is
+not claimed as verified.
 
 Detected best-effort: in-place truncation or modification before an entry is
 opened (length and mtime) and short reads. Not prevented: concurrent in-place

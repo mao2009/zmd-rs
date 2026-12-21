@@ -360,6 +360,7 @@ impl<R: Read + Seek> ZmdArchive<R> {
             method: info.method,
             limits: effective,
             produced: 0,
+            failed: None,
             inner,
         })
     }
@@ -762,6 +763,7 @@ pub struct EntryReader<'a, R: Read + Seek> {
     method: Method,
     limits: Limits,
     produced: u64,
+    failed: Option<(io::ErrorKind, String)>,
     inner: EntryReaderInner<'a, R>,
 }
 
@@ -792,20 +794,55 @@ impl<R: Read + Seek> EntryReader<'_, R> {
     }
 }
 
+impl<R: Read + Seek> EntryReader<'_, R> {
+    fn fail(&mut self, err: EntryReadError) -> io::Error {
+        let io_err = entry_io_error(err);
+        self.failed = Some((io_err.kind(), io_err.to_string()));
+        io_err
+    }
+
+    fn poisoned(&self) -> Option<io::Error> {
+        self.failed.as_ref().map(|(kind, message)| {
+            io::Error::new(
+                *kind,
+                format!("entry reader is in a failed state: {message}"),
+            )
+        })
+    }
+}
+
 impl<R: Read + Seek> Read for EntryReader<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // Once an unrecoverable error happened, never return data or EOF again.
+        if let Some(err) = self.poisoned() {
+            return Err(err);
+        }
         if buf.is_empty() {
             // A zero-length read is a no-op even before EOF.
             return Ok(0);
         }
-        let n = match &mut self.inner {
-            EntryReaderInner::Stored(s) => s.read(buf)?,
-            EntryReaderInner::Deflated(z) => z.read(buf)?,
+        let read = match &mut self.inner {
+            EntryReaderInner::Stored(s) => s.read(buf),
+            EntryReaderInner::Deflated(z) => z.read(buf),
+        };
+        let n = match read {
+            Ok(n) => n,
+            Err(e) => {
+                // Interrupted (and WouldBlock) are retryable and do not poison
+                // the reader; every other error is unrecoverable.
+                if !matches!(
+                    e.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                ) {
+                    self.failed = Some((e.kind(), e.to_string()));
+                }
+                return Err(e);
+            }
         };
         if n == 0 {
             // EOF: the declared uncompressed size must have been produced.
             if self.produced != self.len {
-                return Err(entry_io_error(EntryReadError::Size {
+                return Err(self.fail(EntryReadError::Size {
                     declared: self.len,
                     produced: self.produced,
                     over: false,
@@ -813,13 +850,19 @@ impl<R: Read + Seek> Read for EntryReader<'_, R> {
             }
             return Ok(0);
         }
-        let next = self
-            .produced
-            .checked_add(n as u64)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "entry size overflow"))?;
+        let next = match self.produced.checked_add(n as u64) {
+            Some(next) => next,
+            None => {
+                return Err(self.fail(EntryReadError::Size {
+                    declared: self.len,
+                    produced: u64::MAX,
+                    over: true,
+                }))
+            }
+        };
         if next > self.len {
             // The stream produced more than the central directory declared.
-            return Err(entry_io_error(EntryReadError::Size {
+            return Err(self.fail(EntryReadError::Size {
                 declared: self.len,
                 produced: next,
                 over: true,
@@ -832,7 +875,7 @@ impl<R: Read + Seek> Read for EntryReader<'_, R> {
                     ZmdError::LimitExceeded { what, limit } => (*what, *limit),
                     _ => ("entry decompression", 0),
                 };
-                return Err(entry_io_error(EntryReadError::Limit { what, limit }));
+                return Err(self.fail(EntryReadError::Limit { what, limit }));
             }
         }
         Ok(n)
@@ -841,6 +884,9 @@ impl<R: Read + Seek> Read for EntryReader<'_, R> {
 
 impl<R: Read + Seek> Seek for EntryReader<'_, R> {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        if let Some(err) = self.poisoned() {
+            return Err(err);
+        }
         match &mut self.inner {
             EntryReaderInner::Stored(s) => {
                 // Validate against the real entry length before delegating.

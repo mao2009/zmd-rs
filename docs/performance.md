@@ -140,3 +140,46 @@ Deterministic checks:
 - Real PS1 media and CHD decompression (media consumer's responsibility).
 - Cold-cache and spinning-media behaviour.
 - Multi-threaded throughput.
+
+## 5-run medians after CR-07..CR-10
+
+The harness now repeats each measurement five times and reports median with
+min/max. Two representative configurations were re-run on the same machine
+(warm page cache, exclusive):
+
+64 MiB x 1 disc:
+
+| Measurement | Median | Min..max | vs direct (median) |
+| --- | ---: | ---: | ---: |
+| Sequential direct | 4.886 ms | 4.726..5.909 ms | - |
+| Sequential ZMD | 5.191 ms | 5.126..5.425 ms | **94.1%** |
+| 2048 B random direct | 3.044 ms | 3.023..3.219 ms | - |
+| 2048 B `read_at` | 5.598 ms | 5.405..5.919 ms | 54.4% |
+| 2048 B persistent | 3.054 ms | 3.022..3.200 ms | **99.7%** |
+| 2352 B persistent | 3.309 ms | 3.187..3.360 ms | **90.9%** |
+| 4096 B persistent | 3.589 ms | 3.384..3.964 ms | **92.9%** |
+| 64 KiB persistent | 12.995 ms | 12.863..13.171 ms | **94.8%** |
+| 1 MiB persistent | 5.154 ms | 5.003..5.365 ms | **98.8%** |
+
+16 MiB x 8 discs:
+
+| Measurement | Median | Min..max | vs direct (median) |
+| --- | ---: | ---: | ---: |
+| Sequential direct | 1.395 ms | 1.202..1.485 ms | - |
+| Sequential ZMD | 1.378 ms | 1.268..1.856 ms | **101.3%** |
+| 2048 B persistent | 2.987 ms | 2.914..3.056 ms | **100.3%** |
+| 2352 B persistent | 3.087 ms | 3.062..3.528 ms | **98.4%** |
+| 4096 B persistent | 3.325 ms | 3.259..3.628 ms | **100.3%** |
+| 64 KiB persistent | 11.287 ms | 10.997..11.815 ms | **96.5%** |
+| 1 MiB persistent | 4.486 ms | 4.114..4.682 ms | **106.9%** |
+
+Archive open/probe at this HEAD: 127 µs / 0.8 µs (64 MiB, 1 disc) and
+407 µs / 1.0 µs (16 MiB, 8 discs). RSS increase after open: +68 KiB and
++64 KiB respectively, independent of media size.
+
+Comparison with the `e4c68e9` baseline (previous table): sequential remains
+above 90% in every run, persistent random access remains at parity within the
+observed noise (the spread is dominated by page cache and scheduler effects),
+and no memory growth proportional to media size appears. The `read_at`
+convenience API is still slower for small reads because it opens a handle per
+call; the persistent-handle path is the supported high-performance path.

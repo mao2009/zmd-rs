@@ -56,6 +56,15 @@ fn make_media(id: &str, entry: &str) -> Media {
     }
 }
 
+fn summarize(mut runs: Vec<Duration>) -> (Duration, Duration, Duration, Duration) {
+    runs.sort_unstable();
+    let min = runs[0];
+    let max = runs[runs.len() - 1];
+    let median = runs[runs.len() / 2];
+    let mean = runs.iter().sum::<Duration>() / runs.len() as u32;
+    (min, median, max, mean)
+}
+
 fn throughput(bytes: u64, elapsed: Duration) -> f64 {
     bytes as f64 / elapsed.as_secs_f64() / (1024.0 * 1024.0)
 }
@@ -151,13 +160,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     println!("manifest access: {:?}", manifest_elapsed);
 
-    // Sequential baseline and ZMD read, best of 3 (page cache warm).
+    // Sequential baseline and ZMD read, 5 repetitions (page cache warm).
     let mut buf = vec![0u8; 256 * 1024];
     let direct_path = paths[0].1.clone();
-    let mut best_direct = Duration::MAX;
-    let mut best_zmd = Duration::MAX;
+    let entry_name = &paths[0].0;
+    let mut direct_runs = Vec::new();
+    let mut zmd_runs = Vec::new();
     let mut total = 0u64;
-    for _ in 0..3 {
+    for _ in 0..5 {
         let mut direct = BufReader::new(File::open(&direct_path)?);
         let start = Instant::now();
         let mut n_total = 0u64;
@@ -168,10 +178,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             n_total += n as u64;
         }
-        best_direct = best_direct.min(start.elapsed());
+        direct_runs.push(start.elapsed());
         total = n_total;
 
-        let entry_name = &paths[0].0;
         let start = Instant::now();
         let mut reader = archive.open_entry(entry_name)?;
         let mut z_total = 0u64;
@@ -183,25 +192,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             z_total += n as u64;
         }
         drop(reader);
-        best_zmd = best_zmd.min(start.elapsed());
+        zmd_runs.push(start.elapsed());
         assert_eq!(z_total, total);
     }
+    let (dmin, dmed, dmax, _) = summarize(direct_runs);
+    let (zmin, zmed, zmax, _) = summarize(zmd_runs);
     println!(
-        "direct sequential: {} MiB in {:?} ({:.1} MiB/s)",
+        "sequential {} MiB x5: direct median {:?} (min {:?}, max {:?}), zmd median {:?} (min {:?}, max {:?}), {:.1}% of direct",
         total / (1024 * 1024),
-        best_direct,
-        throughput(total, best_direct)
-    );
-    println!(
-        "zmd sequential:    {} MiB in {:?} ({:.1} MiB/s, {:.1}% of direct)",
-        total / (1024 * 1024),
-        best_zmd,
-        throughput(total, best_zmd),
-        throughput(total, best_zmd) / throughput(total, best_direct) * 100.0
+        dmed, dmin, dmax, zmed, zmin, zmax,
+        throughput(total, zmed) / throughput(total, dmed) * 100.0
     );
 
-    // Random reads of common emulator sizes.
-    let entry_name = &paths[0].0;
+    // Random reads of common emulator sizes, 5 repetitions each.
     let sizes = [2048usize, 2352, 4096, 64 * 1024, 1024 * 1024];
     let len = media_len as u64;
     let mut state = 0x1234_5678_9abc_def0u64;
@@ -219,40 +222,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
         }
         let mut buf = vec![0u8; size];
+        let mut direct_runs = Vec::new();
+        let mut read_at_runs = Vec::new();
+        let mut handle_runs = Vec::new();
+        for _ in 0..5 {
+            let start = Instant::now();
+            let mut direct = File::open(&direct_path)?;
+            for off in &offsets {
+                direct.seek(SeekFrom::Start(*off))?;
+                direct.read_exact(&mut buf)?;
+            }
+            direct_runs.push(start.elapsed());
 
-        let start = Instant::now();
-        let mut direct = File::open(&direct_path)?;
-        for off in &offsets {
-            direct.seek(SeekFrom::Start(*off))?;
-            direct.read_exact(&mut buf)?;
-        }
-        let direct_elapsed = start.elapsed();
+            let start = Instant::now();
+            for off in &offsets {
+                archive.read_at(entry_name, *off, &mut buf)?;
+            }
+            read_at_runs.push(start.elapsed());
 
-        let start = Instant::now();
-        for off in &offsets {
-            archive.read_at(entry_name, *off, &mut buf)?;
+            let start = Instant::now();
+            let mut handle = archive.open_entry(entry_name)?;
+            for off in &offsets {
+                handle.seek(SeekFrom::Start(*off))?;
+                handle.read_exact(&mut buf)?;
+            }
+            drop(handle);
+            handle_runs.push(start.elapsed());
         }
-        let zmd_elapsed = start.elapsed();
-
-        // Persistent handle: seek + read on one open entry (recommended for
-        // emulator sector access).
-        let start = Instant::now();
-        let mut handle = archive.open_entry(entry_name)?;
-        for off in &offsets {
-            handle.seek(SeekFrom::Start(*off))?;
-            handle.read_exact(&mut buf)?;
-        }
-        drop(handle);
-        let handle_elapsed = start.elapsed();
+        let (dmin, dmed, dmax, _) = summarize(direct_runs);
+        let (amin, amed, amax, _) = summarize(read_at_runs);
+        let (hmin, hmed, hmax, _) = summarize(handle_runs);
         println!(
-            "random {:>7} B x {:4}: direct {:?}, zmd read_at {:?} ({:.1}%), persistent {:?} ({:.1}%)",
-            size,
-            count,
-            direct_elapsed,
-            zmd_elapsed,
-            direct_elapsed.as_secs_f64() / zmd_elapsed.as_secs_f64() * 100.0,
-            handle_elapsed,
-            direct_elapsed.as_secs_f64() / handle_elapsed.as_secs_f64() * 100.0
+            "random {:>7} B x {:4} x5: direct {:?} [{:?}..{:?}], read_at {:?} [{:?}..{:?}] ({:.1}%), persistent {:?} [{:?}..{:?}] ({:.1}%)",
+            size, count, dmed, dmin, dmax, amed, amin, amax,
+            dmed.as_secs_f64() / amed.as_secs_f64() * 100.0,
+            hmed, hmin, hmax,
+            dmed.as_secs_f64() / hmed.as_secs_f64() * 100.0
         );
     }
 

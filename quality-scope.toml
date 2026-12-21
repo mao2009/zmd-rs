@@ -33,7 +33,24 @@ max_added_lines = 25000
 max_deleted_lines = 8000
 
 [checks]
-required = ["fmt", "check", "clippy", "test", "doc", "build", "interop", "c-abi"]
+required = [
+  "fmt",
+  "check",
+  "clippy",
+  "test",
+  "doc",
+  "build",
+  "interop",
+  "c-abi",
+  "msrv",
+  "fuzzing",
+  "security-audit",
+  "perf",
+  "mem",
+  "analyzer",
+  "cross-target",
+  "package",
+]
 
 [convergence]
 require_approval = false

@@ -1271,3 +1271,233 @@ fn tighten_keeps_the_stricter_profile() {
     merged.tighten(&Limits::strict());
     assert_eq!(merged, Limits::strict());
 }
+
+#[cfg(unix)]
+#[test]
+fn extract_entry_rejects_symlink_parent_root() {
+    let bytes = mixed_archive();
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+    let err = extract_entry_to_path(
+        &mut archive,
+        "media/disc1.bin",
+        link.join("out.bin"),
+        &ExtractOptions::default(),
+    )
+    .err()
+    .unwrap();
+    assert!(matches!(err, ZmdError::UnsafeDestination { .. }), "{err:?}");
+    assert!(std::fs::read_dir(&real).unwrap().next().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn extract_entry_resolves_ancestor_symlink_once() {
+    let bytes = mixed_archive();
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir_all(real.join("sub")).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    // The immediate parent (`link/sub`) is not itself a symlink; the ancestor
+    // `link` is resolved once, like a destination root.
+    let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+    let extracted = extract_entry_to_path(
+        &mut archive,
+        "media/disc1.bin",
+        link.join("sub").join("out.bin"),
+        &ExtractOptions::default(),
+    )
+    .unwrap();
+    assert!(real.join("sub/out.bin").exists());
+    assert_eq!(extracted.size, 1000);
+}
+
+#[cfg(unix)]
+#[test]
+fn extract_entry_preserves_non_utf8_file_name() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let bytes = mixed_archive();
+    let dir = tempfile::tempdir().unwrap();
+    let name = OsString::from_vec(b"bad-\xff-name.bin".to_vec());
+    let dest = dir.path().join(&name);
+    let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+    extract_entry_to_path(
+        &mut archive,
+        "media/disc1.bin",
+        &dest,
+        &ExtractOptions::default(),
+    )
+    .unwrap();
+    assert!(dest.exists());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn extract_entry_rejects_symlink_file_and_preserves_target() {
+    let bytes = mixed_archive();
+    let dir = tempfile::tempdir().unwrap();
+    let outside = dir.path().join("outside.bin");
+    std::fs::write(&outside, b"keep me").unwrap();
+    let link = dir.path().join("link.bin");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+    let err = extract_entry_to_path(
+        &mut archive,
+        "media/disc1.bin",
+        &link,
+        &ExtractOptions {
+            overwrite: true,
+            ..ExtractOptions::default()
+        },
+    )
+    .err()
+    .unwrap();
+    assert!(matches!(err, ZmdError::UnsafeDestination { .. }), "{err:?}");
+    assert_eq!(std::fs::read(&outside).unwrap(), b"keep me");
+}
+
+#[test]
+fn extract_entry_relative_and_dot_paths() {
+    struct CwdGuard(std::path::PathBuf);
+    impl Drop for CwdGuard {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+    let bytes = mixed_archive();
+    let dir = tempfile::tempdir().unwrap();
+    let _guard = CwdGuard(std::env::current_dir().unwrap());
+    std::env::set_current_dir(dir.path()).unwrap();
+    let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+    extract_entry_to_path(
+        &mut archive,
+        "media/disc1.bin",
+        "./relative.bin",
+        &ExtractOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read("relative.bin").unwrap().len(), 1000);
+    // A directory destination without a file name is rejected.
+    assert!(extract_entry_to_path(
+        &mut archive,
+        "media/disc2.bin",
+        ".",
+        &ExtractOptions::default()
+    )
+    .is_err());
+}
+
+fn assert_poisoned(reader: &mut zmd_core::EntryReader<'_, Cursor<Vec<u8>>>) {
+    let mut buf = [0u8; 64];
+    for _ in 0..3 {
+        assert!(reader.read(&mut buf).is_err(), "reader must stay failed");
+    }
+    assert!(
+        reader.read(&mut []).is_err(),
+        "zero-length read after failure must not look like EOF"
+    );
+    assert!(reader.seek(SeekFrom::Start(0)).is_err());
+}
+
+#[test]
+fn deflate_reader_is_poisoned_after_errors() {
+    let text = b"poison test ".repeat(2000);
+
+    // Declared size too large.
+    let mut bytes = deflate_archive(&text);
+    patch_entry_headers(
+        &mut bytes,
+        "docs/text.txt",
+        None,
+        Some(text.len() as u32 + 10),
+        None,
+    );
+    let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+    let mut reader = archive.open_entry("docs/text.txt").unwrap();
+    let mut out = Vec::new();
+    assert!(reader.read_to_end(&mut out).is_err());
+    assert_poisoned(&mut reader);
+    drop(reader);
+    // A fresh handle starts clean (the archive bytes are still valid).
+    assert!(archive.open_entry("docs/text.txt").is_ok());
+
+    // CRC mismatch.
+    let mut bytes = deflate_archive(&text);
+    patch_entry_headers(&mut bytes, "docs/text.txt", None, None, Some(0xdead_beef));
+    let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+    let mut reader = archive.open_entry("docs/text.txt").unwrap();
+    let mut out = Vec::new();
+    assert!(reader.read_to_end(&mut out).is_err());
+    assert_poisoned(&mut reader);
+
+    // Ratio limit.
+    let big = vec![b'x'; 4 * 1024 * 1024];
+    let bytes = deflate_archive(&big);
+    let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+    let limits = Limits {
+        max_compression_ratio: Some(1),
+        ..Limits::default()
+    };
+    let mut reader = archive
+        .open_entry_with_limits("docs/text.txt", limits)
+        .unwrap();
+    let mut out = Vec::new();
+    assert!(reader.read_to_end(&mut out).is_err());
+    assert_poisoned(&mut reader);
+}
+
+struct Flaky {
+    inner: Cursor<Vec<u8>>,
+    inject: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl Read for Flaky {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.inject.replace(false) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "injected",
+            ));
+        }
+        self.inner.read(buf)
+    }
+}
+
+impl Seek for Flaky {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+#[test]
+fn interrupted_is_retryable_and_does_not_poison() {
+    let data = sample_bytes(10_000);
+    let bytes = build(
+        manifest(vec![media("disc1", "media/disc1.bin", "iso")]),
+        &[("media/disc1.bin", &data, EntryRole::Media)],
+    );
+    let inject = std::rc::Rc::new(std::cell::Cell::new(false));
+    let source = Flaky {
+        inner: Cursor::new(bytes),
+        inject: inject.clone(),
+    };
+    let mut archive = ZmdArchive::from_source(source, Limits::default()).unwrap();
+    let mut reader = archive.open_entry("media/disc1.bin").unwrap();
+    inject.set(true);
+    let mut buf = [0u8; 32];
+    let err = reader.read(&mut buf).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+    // Retry succeeds and returns the bytes from the start.
+    let n = reader.read(&mut buf).unwrap();
+    assert_eq!(n, 32);
+    assert_eq!(&buf[..n], &data[..32]);
+}

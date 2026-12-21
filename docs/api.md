@@ -36,7 +36,7 @@ Key types:
 | `ZmdArchive<R: Read + Seek>` | Open archive. `ZmdArchive::open(path)` for files, `from_source(reader, limits)` otherwise. |
 | `ProbeInfo` | `format`, `spec_version`, `platform`, `titles`, `title`, `media_count`, `media_formats`, `manifest_entry`. |
 | `EntryInfo` | Per-entry metadata (`name`, `size`, `compressed_size`, `method`, `crc32`, `is_dir`, `unix_mode`, `is_seekable`). |
-| `EntryReader<'_, R>` | One entry handle. `Read`; `Seek` for STORE; `Seek` returns `Unsupported` for DEFLATE. |
+| `EntryReader<'_, R>` | One entry handle. `Read`; `Seek` for STORE; `Seek` returns `Unsupported` for DEFLATE. After an unrecoverable error it is poisoned: further reads (including zero-length ones) and seeks return an error instead of data or EOF. `Interrupted`/`WouldBlock` are retryable and do not poison it. |
 | `DirectEntry<R>` | Owned bounded `Read + Seek` over a byte range; independent of the archive. |
 | `Manifest` and friends | Typed manifest model with `extra` maps for unknown fields. |
 | `Limits` | Configurable resource limits (`default()` / `strict()`), including `max_read_range_bytes` and `max_entry_uncompressed`. |

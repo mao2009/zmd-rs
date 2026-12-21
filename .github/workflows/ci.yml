@@ -62,6 +62,15 @@ jobs:
       - run: documentation-analyzer check --root . --contract documentation.contract.json
       - run: quality-scope --contract quality-scope.toml check --base origin/${{ github.base_ref || 'main' }} --head HEAD
 
+  windows:
+    name: Windows runtime tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --all-targets --locked
+
   cross-check:
     name: Cross-target cargo check
     runs-on: ubuntu-latest

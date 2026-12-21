@@ -65,23 +65,7 @@ pub fn extract_all<R: Read + Seek>(
     options: &ExtractOptions,
 ) -> Result<ExtractReport> {
     let dest = dest.as_ref();
-    match fs::symlink_metadata(dest) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            return Err(ZmdError::UnsafeDestination {
-                path: dest.display().to_string(),
-                reason: "destination root is a symlink".into(),
-            })
-        }
-        Ok(meta) if !meta.is_dir() => {
-            return Err(ZmdError::UnsafeDestination {
-                path: dest.display().to_string(),
-                reason: "destination root is not a directory".into(),
-            })
-        }
-        _ => {}
-    }
-    fs::create_dir_all(dest)?;
-    let root = fs::canonicalize(dest)?;
+    let root = prepare_root(dest)?;
     // The per-operation profile may only tighten the archive profile, and the
     // archive profile governs the cumulative total across entries as well.
     let mut effective_limits = archive.limits().clone();
@@ -181,15 +165,14 @@ pub fn extract_entry<R: Read + Seek>(
 ) -> Result<ExtractedFile> {
     let dest = dest.as_ref();
     let parent = dest.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
-    let root = fs::canonicalize(parent)?;
+    let root = prepare_root(parent)?;
     let file_name = dest
         .file_name()
         .ok_or_else(|| ZmdError::UnsafeDestination {
             path: dest.display().to_string(),
             reason: "missing file name".into(),
         })?;
-    let target = safe_target(&root, &file_name.to_string_lossy())?;
+    let target = safe_target_os(&root, Path::new(file_name))?;
     ensure_parent_chain(&root, &target)?;
     if let Ok(meta) = fs::symlink_metadata(&target) {
         if meta.file_type().is_symlink() || !meta.is_file() {
@@ -324,11 +307,40 @@ fn map_extract_error(err: ZmdError, name: &str) -> ZmdError {
     }
 }
 
+/// Prepare a destination root directory.
+///
+/// The immediate root must not be a symlink or a non-directory. Ancestors are
+/// resolved once by `canonicalize` (they may legitimately be symlinks, e.g.
+/// `/tmp` on some systems); no symlink below the returned root is followed.
+fn prepare_root(path: &Path) -> Result<PathBuf> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(ZmdError::UnsafeDestination {
+                path: path.display().to_string(),
+                reason: "destination root is a symlink".into(),
+            })
+        }
+        Ok(meta) if !meta.is_dir() => {
+            return Err(ZmdError::UnsafeDestination {
+                path: path.display().to_string(),
+                reason: "destination root is not a directory".into(),
+            })
+        }
+        _ => {}
+    }
+    fs::create_dir_all(path)?;
+    Ok(fs::canonicalize(path)?)
+}
+
 fn safe_target(root: &Path, name: &str) -> Result<PathBuf> {
-    let relative = Path::new(name);
+    safe_target_os(root, Path::new(name))
+}
+
+/// Like [`safe_target`] but for an OS path that may not be UTF-8.
+fn safe_target_os(root: &Path, relative: &Path) -> Result<PathBuf> {
     if relative.is_absolute() {
         return Err(ZmdError::UnsafeDestination {
-            path: name.to_string(),
+            path: relative.display().to_string(),
             reason: "absolute path".into(),
         });
     }
@@ -342,7 +354,7 @@ fn safe_target(root: &Path, name: &str) -> Result<PathBuf> {
             }
             _ => {
                 return Err(ZmdError::UnsafeDestination {
-                    path: name.to_string(),
+                    path: relative.display().to_string(),
                     reason: "non-normal path component".into(),
                 })
             }

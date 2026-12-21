@@ -30,7 +30,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::os::raw::{c_char, c_int, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use zmd_core::manifest::{Manifest, SUPPORTED_SPEC_VERSION};
 use zmd_core::{Limits, ZmdArchive, ZmdError};
@@ -112,6 +112,11 @@ pub struct ZmdArchiveHandle {
     /// A duplicate of the file descriptor used for the audit. Entry handles
     /// are derived from this object, never from the path.
     file: File,
+    /// Serializes cursor-affecting positioned reads on platforms where the
+    /// positioned API updates the shared file cursor (Windows per the Rust
+    /// documentation; other non-Unix targets in the fallback).
+    #[cfg_attr(unix, allow(dead_code))]
+    cursor_lock: Arc<Mutex<()>>,
     file_len: u64,
     modified: Option<std::time::SystemTime>,
     manifest_json: CString,
@@ -138,10 +143,17 @@ struct PositionedEntry {
     start: u64,
     len: u64,
     pos: u64,
+    #[cfg_attr(unix, allow(dead_code))]
+    cursor_lock: Arc<Mutex<()>>,
 }
 
 impl PositionedEntry {
-    fn new(file: File, start: u64, len: u64) -> Result<Self, ZmdError> {
+    fn new(
+        file: File,
+        start: u64,
+        len: u64,
+        cursor_lock: Arc<Mutex<()>>,
+    ) -> Result<Self, ZmdError> {
         start
             .checked_add(len)
             .ok_or_else(|| ZmdError::EntryUnusable {
@@ -153,6 +165,7 @@ impl PositionedEntry {
             start,
             len,
             pos: 0,
+            cursor_lock,
         })
     }
 
@@ -182,12 +195,24 @@ impl Read for PositionedEntry {
         #[cfg(windows)]
         let n = {
             use std::os::windows::fs::FileExt;
+            // The Rust documentation states that seek_read affects the file
+            // cursor, and duplicated handles share that cursor. Serialize all
+            // positioned reads from this archive so handles cannot interleave
+            // a cursor update with another handle's read.
+            let _guard = self
+                .cursor_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             self.file.seek_read(&mut buf[..max], offset)?
         };
         #[cfg(not(any(unix, windows)))]
         let n = {
-            // Fallback for other targets: the shared file offset is used.
-            // This is not safe for concurrent handles; documented.
+            // Fallback for other targets: the shared file offset is used, so
+            // it is serialized as well.
+            let _guard = self
+                .cursor_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             self.file.seek(SeekFrom::Start(offset))?;
             self.file.read(&mut buf[..max])?
         };
@@ -373,6 +398,7 @@ pub unsafe extern "C" fn zmd_archive_open(
                 let handle = Box::new(ZmdArchiveHandle {
                     archive,
                     file: file_for_entries,
+                    cursor_lock: Arc::new(Mutex::new(())),
                     file_len: meta.len(),
                     modified: Some(modified),
                     manifest_json,
@@ -578,7 +604,7 @@ pub unsafe extern "C" fn zmd_entry_open(
             set_error(ZmdStatus::Integrity, "entry range exceeds the file");
             return ZmdStatus::Integrity;
         }
-        match PositionedEntry::new(file, start, len) {
+        match PositionedEntry::new(file, start, len, handle.cursor_lock.clone()) {
             Ok(entry) => {
                 let handle = ZmdEntryHandle {
                     entry,
@@ -842,9 +868,96 @@ mod tests {
     fn read_all(entry: *mut ZmdEntryHandle) -> Vec<u8> {
         let size = unsafe { zmd_entry_size(entry) } as usize;
         let mut buf = vec![0u8; size];
-        let n = unsafe { zmd_entry_read(entry, buf.as_mut_ptr() as *mut c_void, buf.len()) };
-        assert_eq!(n, size as isize, "{:?}", last_error());
+        read_exact_c(entry, &mut buf);
         buf
+    }
+
+    /// `read` may legally return fewer bytes than requested, so loop.
+    fn read_exact_c(entry: *mut ZmdEntryHandle, buf: &mut [u8]) {
+        let mut filled = 0;
+        while filled < buf.len() {
+            let n = unsafe {
+                zmd_entry_read(
+                    entry,
+                    buf[filled..].as_mut_ptr() as *mut c_void,
+                    buf.len() - filled,
+                )
+            };
+            assert!(n >= 0, "{:?}", last_error());
+            if n == 0 {
+                break;
+            }
+            filled += n as usize;
+        }
+        assert_eq!(filled, buf.len(), "short read: {:?}", last_error());
+    }
+
+    #[test]
+    fn archive_open_close_is_balanced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.zmd");
+        write_archive(&path, &[("media/disc1.bin", &[1u8; 128])]);
+        let archive = open(&path);
+        unsafe { zmd_archive_close(archive) };
+    }
+
+    #[test]
+    fn entry_open_close_is_balanced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.zmd");
+        write_archive(&path, &[("media/disc1.bin", &[2u8; 128])]);
+        let archive = open(&path);
+        let entry = open_entry(archive, "media/disc1.bin");
+        unsafe { zmd_entry_close(entry) };
+        unsafe { zmd_archive_close(archive) };
+    }
+
+    #[test]
+    fn entry_read_then_close_is_balanced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.zmd");
+        write_archive(&path, &[("media/disc1.bin", &[3u8; 4096])]);
+        let archive = open(&path);
+        let entry = open_entry(archive, "media/disc1.bin");
+        let mut buf = [0u8; 16];
+        read_exact_c(entry, &mut buf);
+        unsafe { zmd_entry_close(entry) };
+        unsafe { zmd_archive_close(archive) };
+    }
+
+    #[test]
+    fn entry_seek_then_close_is_balanced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.zmd");
+        write_archive(&path, &[("media/disc1.bin", &[4u8; 4096])]);
+        let archive = open(&path);
+        let entry = open_entry(archive, "media/disc1.bin");
+        let pos = unsafe { zmd_entry_seek(entry, 1000, libc::SEEK_SET) };
+        assert_eq!(pos, 1000);
+        unsafe { zmd_entry_close(entry) };
+        unsafe { zmd_archive_close(archive) };
+    }
+
+    #[test]
+    fn two_entries_open_close_is_balanced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.zmd");
+        write_archive(
+            &path,
+            &[
+                ("media/disc1.bin", &[5u8; 4096]),
+                ("docs/b.bin", &[6u8; 8192]),
+            ],
+        );
+        let archive = open(&path);
+        let ea = open_entry(archive, "media/disc1.bin");
+        let eb = open_entry(archive, "docs/b.bin");
+        let mut buf = [0u8; 16];
+        read_exact_c(ea, &mut buf);
+        read_exact_c(eb, &mut buf);
+        unsafe { zmd_entry_close(ea) };
+        unsafe { zmd_entry_close(eb) };
+        unsafe { zmd_archive_close(archive) };
     }
 
     #[test]
@@ -881,15 +994,15 @@ mod tests {
         let eb = open_entry(archive, "docs/b.bin");
 
         let mut buf = [0u8; 16];
-        unsafe { zmd_entry_read(ea, buf.as_mut_ptr() as *mut c_void, 16) };
+        read_exact_c(ea, &mut buf);
         assert_eq!(&buf, &a[..16]);
-        unsafe { zmd_entry_read(eb, buf.as_mut_ptr() as *mut c_void, 16) };
+        read_exact_c(eb, &mut buf);
         assert_eq!(&buf, &b[..16]);
         unsafe { zmd_entry_seek(ea, 1000, libc::SEEK_SET) };
-        unsafe { zmd_entry_read(ea, buf.as_mut_ptr() as *mut c_void, 16) };
+        read_exact_c(ea, &mut buf);
         assert_eq!(&buf, &a[1000..1016]);
         // eb's cursor was not affected by ea's seek.
-        unsafe { zmd_entry_read(eb, buf.as_mut_ptr() as *mut c_void, 16) };
+        read_exact_c(eb, &mut buf);
         assert_eq!(&buf, &b[16..32]);
 
         unsafe { zmd_entry_close(ea) };
