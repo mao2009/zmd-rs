@@ -60,7 +60,8 @@ runtime verification.
 | Cross-target check (Windows/macOS/Android arm64/i686) | pass (check only) |
 | MSRV 1.88 check | pass (`cargo +1.88 check --workspace --all-targets`) |
 | libFuzzer (3 targets, 15 min each) | 0 crashes (see `docs/fuzzing.md`) |
-| Android/Windows/macOS runtime | not run |
+| Android/macOS runtime | not run |
+| Windows runtime | CI `cargo test` on `windows-latest` (pass) |
 | Real PS1 media / CHD | not run (synthetic data only) |
 
 ## v0.1.0 acceptance

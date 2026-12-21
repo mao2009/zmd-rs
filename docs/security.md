@@ -144,6 +144,25 @@ Not covered: unbounded fuzzing (three 15-minute libFuzzer runs with 0 crashes
 are recorded in `docs/fuzzing.md`), and Windows/macOS/Android path semantics at
 runtime.
 
+## Dependency advisories
+
+`cargo deny check` (cargo-deny 0.22.3, `deny.toml`) passes: advisories ok, bans
+ok, licenses ok, sources ok. The following RustSec advisories affect `zip`
+2.6.1 (the latest 2.x release) and are ignored in `deny.toml` with explicit
+mitigations:
+
+| Advisory | Affected API | Mitigation in zmd-rs |
+| --- | --- | --- |
+| RUSTSEC-2026-0367 | `ZipArchive::extract` SUID/SGID preservation | `zip`'s extraction API is not used; zmd-rs extracts itself and applies no archive permissions. |
+| RUSTSEC-2026-0368 | `ZipArchive::extract` symlink targets | The audit rejects symlink entries; extraction uses the symlink-confined code in `extract.rs`. |
+| RUSTSEC-2026-0369 | Permissions applied through symlinks | No archive permissions are applied at all. |
+| RUSTSEC-2026-0429 | Abort on symlink with large declared size during `extract` | Symlink entries are rejected before extraction; `zip`'s extractor is not called. |
+| RUSTSEC-2026-0545 | AES HMAC check (needs `aes-crypto`) | The feature is disabled (`default-features = false`, only `deflate`); encrypted entries are rejected. |
+| RUSTSEC-2026-0548 | `ZipStreamReader` local-header names | `ZipStreamReader` is not used; the audit compares local and central names and rejects mismatches. |
+
+Upgrading `zip` to a fixed major version is a post-0.1.0 maintenance task; the
+advisories do not affect the code paths used here.
+
 ## Reporting vulnerabilities
 
 See [`../SECURITY.md`](../SECURITY.md).

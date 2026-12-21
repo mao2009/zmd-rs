@@ -116,7 +116,7 @@ The ABI is experimental in 0.1.0. See `docs/ffi.md`.
 | Target | Status |
 | --- | --- |
 | Linux x86_64 | built, tested, benchmarked |
-| Windows x86_64 | `cargo check` only (no runtime test) |
+| Windows x86_64 | `cargo check` + CI runtime tests on `windows-latest` (no emulator/GUI test) |
 | macOS x86_64 | `cargo check` only (no runtime test) |
 | Android arm64 | `cargo check` only (no NDK link, device or emulator test) |
 

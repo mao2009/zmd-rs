@@ -72,9 +72,9 @@ way. Therefore:
   inside one positioned read at a time, not for the whole operation).
 
 Windows cursor semantics were confirmed from the Rust standard library
-documentation. Windows runtime tests run in CI (`windows-latest`); local
-development is Linux. Until that job is green, Windows runtime behaviour is
-not claimed as verified.
+documentation. Windows runtime tests run in CI (`windows-latest`) and pass;
+local development is Linux. The tests exercise data correctness with several
+entry handles, not every possible cursor interleaving.
 
 Detected best-effort: in-place truncation or modification before an entry is
 opened (length and mtime) and short reads. Not prevented: concurrent in-place

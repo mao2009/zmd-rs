@@ -66,9 +66,9 @@ limits or open specification questions, not hidden failures.
 - **Android runtime** (NDK link, device, emulator): only
   `aarch64-linux-android` `cargo check` was performed. See
   [`platforms.md`](platforms.md).
-- **Windows and macOS runtime**: only cross-target `cargo check`. Path
-  semantics, case-insensitive filesystems, FFI linkage and rename-over-open
-  behaviour are unverified.
+- **Windows and macOS runtime**: Windows has CI runtime tests on
+  `windows-latest`; macOS has only cross-target `cargo check`. Case-insensitive
+  filesystem behaviour and emulator/GUI integration are unverified.
 - **Real PS1 media / CHD with PCSX ReARMed or RetroArch**: no real media,
   BIOS or emulator environment was available. All media tests use synthetic
   data and are labelled as such.

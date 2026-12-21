@@ -116,7 +116,7 @@ ABIは0.1.0では実験的である。`docs/ffi.md` を参照。
 | ターゲット | 状態 |
 | --- | --- |
 | Linux x86_64 | ビルド・テスト・ベンチマーク実施 |
-| Windows x86_64 | `cargo check` のみ（実行検証なし） |
+| Windows x86_64 | `cargo check` + `windows-latest` CIでの実行テスト（エミュレーター/GUI検証なし） |
 | macOS x86_64 | `cargo check` のみ（実行検証なし） |
 | Android arm64 | `cargo check` のみ（NDKリンク・実機・エミュレーター検証なし） |
 
