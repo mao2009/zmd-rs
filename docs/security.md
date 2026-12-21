@@ -85,7 +85,9 @@ untrusted uploads.
 ### Panics and memory
 
 `zmd-core` forbids `unsafe`. The FFI catches unwinding panics at every entry
-point. Media is streamed, never collected into memory.
+point that runs fallible Rust logic (open, read, seek, JSON accessors). Simple
+accessors and close functions have no fallible logic today. Media is streamed,
+never collected into memory.
 
 ## Verification status
 

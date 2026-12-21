@@ -136,17 +136,16 @@ where
 /// tried first because the specification example uses it.
 pub fn resolve_reference(referrer: &str, reference: &str) -> Result<String> {
     validate_reference_syntax(reference)?;
-    if !reference.contains('/') || reference.starts_with("./") {
-        // Candidate relative to the directory of the referring entry.
-        let parent = referrer.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
-        let joined = if parent.is_empty() {
-            reference.to_string()
-        } else {
-            format!("{parent}/{reference}")
-        };
-        return normalize_relative(&joined);
-    }
-    normalize_relative(reference)
+    // ZMD section 5: companion references resolve relative to the referring
+    // file. A caller that also accepts root-relative names must try the exact
+    // root name first; this function implements the relative interpretation.
+    let parent = referrer.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+    let joined = if parent.is_empty() {
+        reference.to_string()
+    } else {
+        format!("{parent}/{reference}")
+    };
+    normalize_relative(&joined)
 }
 
 fn validate_reference_syntax(reference: &str) -> Result<()> {
@@ -227,8 +226,12 @@ mod tests {
             "media/disc2/disc.bin"
         );
         assert_eq!(
-            resolve_reference("media/disc2/disc.cue", "media/disc2/disc.bin").unwrap(),
-            "media/disc2/disc.bin"
+            resolve_reference("media/disc2/disc.cue", "sub/disc.bin").unwrap(),
+            "media/disc2/sub/disc.bin"
+        );
+        assert_eq!(
+            resolve_reference("disc.cue", "disc.bin").unwrap(),
+            "disc.bin"
         );
         assert!(resolve_reference("media/disc2/disc.cue", "../../../etc/passwd").is_err());
     }

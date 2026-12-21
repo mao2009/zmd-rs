@@ -475,7 +475,13 @@ pub unsafe extern "C" fn zmd_entry_read(
             set_error(ZmdStatus::InvalidArgument, "entry or buffer is NULL");
             return -1;
         }
-        // SAFETY: caller guarantees the buffer is valid for len bytes.
+        if len == 0 {
+            // A zero-length read is always EOF; avoid constructing a slice
+            // from a possibly NULL pointer.
+            return 0;
+        }
+        // SAFETY: caller guarantees the buffer is valid for len bytes and
+        // len != 0 (so the pointer must be non-NULL).
         let slice = unsafe { std::slice::from_raw_parts_mut(buf as *mut u8, len) };
         // SAFETY: entry is live per caller contract.
         let handle = unsafe { &mut *entry };

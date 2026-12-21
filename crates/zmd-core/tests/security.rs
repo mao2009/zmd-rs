@@ -23,6 +23,10 @@ struct MiniEntry {
     local_name: Option<&'static str>,
     /// Override the CRC in the central directory.
     crc_override: Option<u32>,
+    /// Override compressed size in both headers.
+    compressed_override: Option<u32>,
+    /// Override uncompressed size in both headers.
+    uncompressed_override: Option<u32>,
 }
 
 impl MiniEntry {
@@ -36,6 +40,8 @@ impl MiniEntry {
             local_offset_override: None,
             local_name: None,
             crc_override: None,
+            compressed_override: None,
+            uncompressed_override: None,
         }
     }
 }
@@ -60,8 +66,16 @@ fn mini_zip(entries: &[MiniEntry], eocd_entries_override: Option<u16>) -> Vec<u8
         out.extend_from_slice(&0u16.to_le_bytes()); // time
         out.extend_from_slice(&0x21u16.to_le_bytes()); // date 1980-01-01
         out.extend_from_slice(&crc.to_le_bytes());
-        out.extend_from_slice(&(e.data.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(e.data.len() as u32).to_le_bytes());
+        out.extend_from_slice(
+            &e.compressed_override
+                .unwrap_or(e.data.len() as u32)
+                .to_le_bytes(),
+        );
+        out.extend_from_slice(
+            &e.uncompressed_override
+                .unwrap_or(e.data.len() as u32)
+                .to_le_bytes(),
+        );
         out.extend_from_slice(&(local_name.len() as u16).to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(local_name);
@@ -79,8 +93,16 @@ fn mini_zip(entries: &[MiniEntry], eocd_entries_override: Option<u16>) -> Vec<u8
         out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&0x21u16.to_le_bytes());
         out.extend_from_slice(&crc.to_le_bytes());
-        out.extend_from_slice(&(e.data.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(e.data.len() as u32).to_le_bytes());
+        out.extend_from_slice(
+            &e.compressed_override
+                .unwrap_or(e.data.len() as u32)
+                .to_le_bytes(),
+        );
+        out.extend_from_slice(
+            &e.uncompressed_override
+                .unwrap_or(e.data.len() as u32)
+                .to_le_bytes(),
+        );
         out.extend_from_slice(&(name.len() as u16).to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes()); // extra
         out.extend_from_slice(&0u16.to_le_bytes()); // comment
@@ -195,6 +217,18 @@ fn entry_count_mismatch_rejected() {
     // EOCD claims 2 entries but only one central directory record exists.
     let bytes = mini_zip(&[MiniEntry::file("a.bin", b"x")], Some(2));
     assert!(open(bytes).is_err());
+}
+
+#[test]
+fn store_size_mismatch_rejected() {
+    // A STORE entry whose compressed and uncompressed sizes differ is
+    // malformed and could break bounded reads if trusted.
+    let mut e = MiniEntry::file("a.bin", b"data");
+    e.compressed_override = Some(4);
+    e.uncompressed_override = Some(4096);
+    let bytes = mini_zip(&[e], None);
+    let err = open(bytes).err().unwrap();
+    assert!(matches!(err, ZmdError::Zip(_)), "{err:?}");
 }
 
 #[test]

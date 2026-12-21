@@ -156,11 +156,18 @@ pub fn audit<R: Read + Seek>(reader: &mut R, limits: &Limits) -> Result<ZipAudit
     let cd_size32 = u32::from_le_bytes([eocd[12], eocd[13], eocd[14], eocd[15]]);
     let cd_offset32 = u32::from_le_bytes([eocd[16], eocd[17], eocd[18], eocd[19]]);
 
-    let (entries_total, cd_size, cd_offset, cd_end) = if entries_total == u16::MAX
+    // A field equal to its sentinel does not by itself prove ZIP64: a plain
+    // archive can legitimately have exactly 65535 entries. Require the ZIP64
+    // locator signature to be present before taking the ZIP64 branch.
+    let has_zip64_locator = eocd_pos >= 20
+        && u32::from_le_bytes(tail[eocd_pos - 20..eocd_pos - 16].try_into().unwrap())
+            == ZIP64_LOCATOR_SIG;
+    let needs_zip64 = entries_total == u16::MAX
         || entries_disk == u16::MAX
         || cd_size32 == u32::MAX
-        || cd_offset32 == u32::MAX
-    {
+        || cd_offset32 == u32::MAX;
+
+    let (entries_total, cd_size, cd_offset, cd_end) = if needs_zip64 && has_zip64_locator {
         let locator_abs = eocd_abs
             .checked_sub(20)
             .ok_or_else(|| malformed("missing ZIP64 locator"))?;
@@ -204,6 +211,9 @@ pub fn audit<R: Read + Seek>(reader: &mut R, limits: &Limits) -> Result<ZipAudit
         }
         (entries_total, cd_size, cd_offset, zip64_abs)
     } else {
+        if needs_zip64 && (cd_size32 == u32::MAX || cd_offset32 == u32::MAX) {
+            return Err(malformed("ZIP64 locator is missing"));
+        }
         if disk_number != 0 || cd_disk != 0 || entries_disk != entries_total {
             return Err(ZmdError::SplitArchive);
         }
@@ -243,7 +253,7 @@ pub fn audit<R: Read + Seek>(reader: &mut R, limits: &Limits) -> Result<ZipAudit
             let name_len = bounded.u16()? as u64;
             let extra_len = bounded.u16()? as u64;
             let comment_len = bounded.u16()? as u64;
-            let mut disk_start = bounded.u16()?;
+            let mut disk_start = bounded.u16()? as u64;
             let _internal = bounded.u16()?;
             let external = bounded.u32()?;
             let mut local_offset = bounded.u32()? as u64;
@@ -288,11 +298,11 @@ pub fn audit<R: Read + Seek>(reader: &mut R, limits: &Limits) -> Result<ZipAudit
                 take(&mut uncompressed, u32::MAX as u64)?;
                 take(&mut compressed, u32::MAX as u64)?;
                 take(&mut local_offset, u32::MAX as u64)?;
-                if disk_start == u16::MAX {
+                if disk_start == u16::MAX as u64 {
                     if z.len() < 4 {
                         return Err(malformed("truncated ZIP64 disk field"));
                     }
-                    disk_start = u32::from_le_bytes(z[..4].try_into().unwrap()) as u16;
+                    disk_start = u32::from_le_bytes(z[..4].try_into().unwrap()) as u64;
                 }
             }
             if disk_start != 0 {
@@ -309,6 +319,11 @@ pub fn audit<R: Read + Seek>(reader: &mut R, limits: &Limits) -> Result<ZipAudit
                     name: name.clone(),
                     method,
                 });
+            }
+            if method == 0 && compressed != uncompressed {
+                return Err(malformed(
+                    "STORE entry has different compressed and uncompressed sizes",
+                ));
             }
             validate_entry_name(&name, limits)?;
 

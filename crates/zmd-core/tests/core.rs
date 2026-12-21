@@ -464,3 +464,28 @@ fn large_zip64_offsets_and_sizes() {
     assert!(digest.crc_ok);
     assert_eq!(digest.size, BIG);
 }
+
+#[test]
+fn companion_references_resolve_relative_to_referring_entry() {
+    let cue = b"FILE \"disc.bin\" BINARY\n";
+    let bin = sample_bytes(4096);
+    let m = manifest(vec![Media {
+        files: vec!["media/d/disc.cue".into(), "sub/disc.bin".into()],
+        ..media("disc1", "media/d/disc.cue", "bin-cue")
+    }]);
+
+    let bytes = build(
+        m,
+        &[
+            ("media/d/disc.cue", cue, EntryRole::Companion),
+            ("media/d/sub/disc.bin", &bin, EntryRole::Companion),
+        ],
+    );
+    let archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+    let files = &archive.manifest().media[0].files;
+    assert!(files.contains(&"media/d/disc.cue".to_string()), "{files:?}");
+    assert!(
+        files.contains(&"media/d/sub/disc.bin".to_string()),
+        "relative companion was not canonicalized: {files:?}"
+    );
+}

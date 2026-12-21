@@ -46,6 +46,14 @@ limits or open specification questions, not hidden failures.
   usable as manifest references and extraction creates them as directories.
 - **C ABI is experimental** and has no options struct; it uses default limits.
 - **MCP server** is not part of v0.1.0.
+- **Extraction TOCTOU.** Parent directories are checked for symlinks before
+  writing, but a concurrent attacker who can modify the destination between the
+  check and the file creation is outside the documented threat model. The final
+  rename does not follow a last-component symlink. A future version could use
+  `openat`-style directory handles.
+- **Windows reserved names.** `CON`, `NUL`, `AUX`, and trailing dots/spaces are
+  not filtered from entry names. Windows runtime is unverified; extraction on
+  Windows needs this hardening before it can be supported.
 
 ## Unverified / blocked by environment
 
