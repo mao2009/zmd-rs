@@ -54,9 +54,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # The analyzers are not published to crates.io yet; build them from
       # their official repositories at reviewed commits.
-      - run: cargo install --git https://github.com/mao2009/architecture-analyzer-rs --rev 4c65ae541db95631809e9e754f1ac204b2d58915 --package cargo-architecture --locked
-      - run: cargo install --git https://github.com/mao2009/documentation-analyzer-rs --rev 18b329e8ae0bfa9b5d035e8e0f72d9d3b87181db --package documentation-analyzer-cli --locked
-      - run: cargo install --git https://github.com/mao2009/quality-scope-analyzer-rs --rev 71428a27ff336781ad162f43c5a117c87c4f0582 --package quality-scope-cli --locked
+      - run: cargo install --git https://github.com/mao2009/architecture-analyzer-rs --rev 4c65ae541db95631809e9e754f1ac204b2d58915 cargo-architecture --locked
+      - run: cargo install --git https://github.com/mao2009/documentation-analyzer-rs --rev 18b329e8ae0bfa9b5d035e8e0f72d9d3b87181db documentation-analyzer-cli --locked
+      - run: cargo install --git https://github.com/mao2009/quality-scope-analyzer-rs --rev 71428a27ff336781ad162f43c5a117c87c4f0582 quality-scope-cli --locked
       - run: cargo architecture --manifest-path Cargo.toml --contract architecture.contract.json check
       - run: documentation-analyzer validate-contract --root .
       - run: documentation-analyzer check --root . --contract documentation.contract.json
