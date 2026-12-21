@@ -81,9 +81,9 @@ runtime verification.
 14. OpenDumper usage example - **yes** (`crates/zmd-core/examples/opendumper.rs`, guide)
 15. Negative tests for hostile archives - **yes**
 16. Required quality gates - **yes** (analyzer-rs gates run; runtime platform limits documented)
-17. Independent review - **pending / see PR**
-18. MERGE_BLOCKER count 0 - **pending / see PR**
-19. Unapproved MAJOR count 0 - **pending / see PR**
+17. Independent review - **see the PR #3 review record**
+18. MERGE_BLOCKER count 0 - **see the PR #3 review record**
+19. Unapproved MAJOR count 0 - **see the PR #3 review record**
 20. Specification feedback filed - **yes** (zmd-spec #1-#8)
 21. Unverified items explicit - **yes** (`docs/known-limitations.md`)
 22. Release preparation - **yes** (artifacts built; publication not done)

@@ -39,10 +39,11 @@ cargo architecture --manifest-path Cargo.toml \
   --contract architecture.contract.json check --format json-report
 ```
 
-Outcome `PASS`, 0 errors, 77 warnings:
+Outcome `PASS`, 0 errors, 84 warnings at the final v0.1.0 HEAD:
 
-- 53 × AA-RS-006: `unsafe` is restricted by the contract (all in `zmd-ffi`;
-  `zmd-core` is `#![forbid(unsafe_code)]`).
+- 60 × AA-RS-006: `unsafe` is restricted by the contract (all in `zmd-ffi`;
+  `zmd-core` is `#![forbid(unsafe_code)]`). Each occurrence is catalogued in
+  `docs/unsafe-audit.md`.
 - 24 × AA-RS-008: analysis incomplete due to macro expansion (`json!`,
   `thread_local!`) and `#[cfg]`-gated items. These are coverage warnings, not
   findings.
@@ -70,7 +71,7 @@ validates (`contract is valid`).
 ## Coverage limits
 
 Architecture analysis is incomplete for macro-generated code and cfg-gated
-items (AA-RS-008). It is not a proof of absence of architecture violations.
+items (24 × AA-RS-008). It is not a proof of absence of architecture violations.
 Quality-scope checks scope/evidence consistency; it does not judge code
 quality.
 
