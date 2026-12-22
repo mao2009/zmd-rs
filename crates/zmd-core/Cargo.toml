@@ -8,6 +8,11 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+# Extension API: exposes the underlying `zip` reader through
+# `ZmdArchive::into_zip`. It is not covered by the compatibility guarantees.
+raw-zip = []
+
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }

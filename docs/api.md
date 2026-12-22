@@ -40,7 +40,7 @@ Key types:
 | `DirectEntry<R>` | Owned bounded `Read + Seek` over a byte range; independent of the archive. |
 | `Manifest` and friends | Typed manifest model with `extra` maps for unknown fields. |
 | `Limits` | Configurable resource limits (`default()` / `strict()`), including `max_read_range_bytes` and `max_entry_uncompressed`. |
-| `ZmdError` | Structured error enum. |
+| `ZmdError` | Structured error enum. `ZmdError::Zip` carries the ZMD-owned `ZipError`, not a `zip` type. |
 
 `read_at(name, offset, buf)` and `read_range(name, offset, len)` open a short
 lived handle per call. For a hot loop, keep an `EntryReader` and seek it.
@@ -77,9 +77,22 @@ fn package(manifest: Manifest) -> zmd_core::Result<()> {
 
 `ZmdWriter<W: Write + Seek>` is the generic layer; `ArchiveWriter` adds atomic
 file publication. Media/companion roles force STORE. `WriteOptions` controls
-DEFLATE for non-media, overwrite, limits, timestamp and forced ZIP64.
+DEFLATE for non-media, overwrite, limits, timestamp (`Option<Timestamp>`) and
+forced ZIP64. `Timestamp` is a validated DOS/ZIP wall-clock value with
+two-second precision; `Timestamp::default()` is 1980-01-01 00:00:00.
 `add_entry_with_method(..., Some(Method::Deflated))` preserves an existing
 entry's compression when an editor copies it (media still becomes STORE).
+
+## Backend boundary
+
+The default public API does not name types from the `zip` crate. `Timestamp`
+and `ZipError` are ZMD-owned; conversions to and from the ZIP layer happen
+inside `zmd-core`.
+
+`ZmdArchive::into_zip()` exposes the raw `zip` reader only with the
+non-default `raw-zip` feature. It is an extension API outside the
+compatibility guarantees; prefer `open_entry`, `read_at`, `read_range` or
+`stored_span`. See `docs/migration-0.2.md`.
 
 ## Editing
 
