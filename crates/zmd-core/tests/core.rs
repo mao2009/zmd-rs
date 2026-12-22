@@ -282,9 +282,7 @@ fn extraction_writes_only_inside_destination() {
 fn reads_archive_written_by_v0_1_0() {
     // Compatibility fixture written by zmdtool 0.1.0 (zip 2.6.1).
     // See tests/fixtures/README.md.
-    let bytes = decode_hex(include_str!(
-        "../../../tests/fixtures/zmd-v0.1.0-multidisc.zmd.hex"
-    ));
+    let bytes = decode_hex(include_str!("fixtures/zmd-v0.1.0-multidisc.zmd.hex"));
     let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
     let probe = archive.probe();
     assert_eq!(probe.platform, "3do");

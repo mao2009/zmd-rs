@@ -3,7 +3,7 @@
  *
  * ZMD (ZIP Multi Disc) - One Game, One File.
  *
- * This ABI is EXPERIMENTAL in zmd-rs 0.1.0 and may change.
+ * This ABI is EXPERIMENTAL in the zmd-rs 0.1.x series and may change.
  *
  * Ownership:
  *   - zmd_archive_open() returns a handle released with zmd_archive_close().

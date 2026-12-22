@@ -35,8 +35,9 @@ level, and the `deny.toml` advisory ignores are removed.
 ### Compatibility
 
 - ZMD archive format unchanged. Archives written by 0.1.0 are read by 0.1.1
-  and archives written by 0.1.1 are read by 0.1.0 (verified for a multi-disc
-  archive with companions, documents and metadata).
+  (automated fixture test) and archives written by 0.1.1 are read by 0.1.0
+  (manual check with a 0.1.0 binary, for a multi-disc archive with companions,
+  documents and metadata).
 - ZMD's own Rust API signatures and the C ABI are unchanged; the only source
   change was adapting to `ZipFile::name()` returning a `Result` in `zip` 9.
   `zip` types are still exposed through `WriteOptions::timestamp`,

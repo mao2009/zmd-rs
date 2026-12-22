@@ -159,7 +159,7 @@ advisory ignore list: advisories ok, bans ok, licenses ok, sources ok.
 | RUSTSEC-2026-0368 | `ZipArchive::extract` creates symlinks with attacker-controlled targets | >= 9.0.0 | Extraction API not used; the audit rejects symlink entries and `extract.rs` refuses symlinked parents and targets. |
 | RUSTSEC-2026-0369 | Permissions applied through extracted symlinks | >= 9.0.0 | No archive permissions are applied at all. |
 | RUSTSEC-2026-0429 | `extract` aborts on a symlink entry with a huge declared size | >= 9.0.0 | Extraction API not used; symlink entries are rejected by the audit from the central directory before any size-based allocation (regression test: `symlink_with_zip64_huge_declared_size_is_rejected`). |
-| RUSTSEC-2026-0545 | AES entries accepted without checking the HMAC | >= 9.0.0 | `aes-crypto` is disabled (`default-features = false`, only `deflate`); encrypted entries are rejected by the reader and the audit. |
+| RUSTSEC-2026-0545 | AES entries accepted without checking the HMAC | >= 9.0.0 | `aes-crypto` is disabled (`default-features = false`, only `deflate-flate2-zlib-rs`); encrypted entries are rejected by the reader and the audit. |
 | RUSTSEC-2026-0548 | `ZipStreamReader` extracts under local-header names | >= 9.0.5 | `ZipStreamReader` is not used; the audit compares local and central names, sizes, flags and methods and rejects mismatches. |
 
 RUSTSEC-2026-0546 (extraction through symlinks), RUSTSEC-2026-0547

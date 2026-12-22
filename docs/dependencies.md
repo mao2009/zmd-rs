@@ -19,7 +19,7 @@ each direct dependency was chosen and what was verified.
 | `libc` | 0.2.192 | MIT OR Apache-2.0 | zmd-ffi | `SEEK_*` constants |
 | `proptest` | 1.12.0 (dev) | MIT OR Apache-2.0 | zmd-core | Property-based tests |
 
-All 104 packages in the resolved graph use permissive licenses
+All 101 packages in the resolved graph use permissive licenses
 (MIT/Apache-2.0/Zlib/BSD/Unicode-3.0 style). No copyleft-only dependency is
 present. `cargo deny check` (cargo-deny 0.22.3, `deny.toml`) passes with an
 empty advisory ignore list: advisories ok, bans ok, licenses ok, sources ok.
