@@ -183,3 +183,22 @@ observed noise (the spread is dominated by page cache and scheduler effects),
 and no memory growth proportional to media size appears. The `read_at`
 convenience API is still slower for small reads because it opens a handle per
 call; the persistent-handle path is the supported high-performance path.
+
+## v0.1.1 dependency update (`zip` 9.7.3)
+
+The v0.1.1 security release replaces `zip` 2.6.1 with 9.7.3. The same harness
+and machine were used for both builds (64 MiB x 2 discs, warm page cache,
+three runs per build, median per run):
+
+| Measurement | v0.1.0 (`zip` 2.6.1) | v0.1.1 (`zip` 9.7.3) |
+| --- | ---: | ---: |
+| Archive open | 150-211 µs | 137-209 µs |
+| Sequential ZMD read (64 MiB) | 4.48-4.60 ms | 4.51-4.58 ms |
+| 2048 B persistent handle | 2.61-2.63 ms | 2.59-2.64 ms |
+| 1 MiB persistent handle | 4.17-4.21 ms | 4.07-4.17 ms |
+
+Ranges are run-to-run spread. Every difference is inside that spread, so no
+performance regression is attributed to the upgrade; the STORE random-access
+and persistent-handle paths are at parity. RSS after the reads was 4964 KiB
+(v0.1.0) and 5372 KiB (v0.1.1); the constant difference is code size, not
+media-proportional growth.

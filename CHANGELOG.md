@@ -4,6 +4,41 @@ All notable changes are documented here. This project follows
 [Semantic Versioning](https://semver.org/) for the product; the ZMD
 specification has its own version (`0.1.0-draft` at this release).
 
+## [0.1.1] - unreleased
+
+Security release: the `zip` dependency is upgraded from 2.6.1 to 9.7.3 so that
+every known RustSec advisory against the crate is resolved at the dependency
+level, and the `deny.toml` advisory ignores are removed.
+
+### Changed
+
+- `zip` 2.6.1 -> 9.7.3. 9.7.3 is the newest 9.x release that keeps the
+  workspace MSRV of Rust 1.88 (9.8.0 and later require 1.89).
+  `default-features = false, features = ["deflate"]` is unchanged, so AES,
+  bzip2, lzma, zstd, xz, ppmd and deflate64 remain disabled.
+- `deny.toml` no longer ignores any `zip` advisory; `cargo deny check` passes
+  with an empty ignore list.
+- Documentation records the advisory analysis, reachability and residual risk
+  (`docs/security.md`, `docs/dependencies.md`).
+
+### Fixed
+
+- RUSTSEC-2026-0367, RUSTSEC-2026-0368, RUSTSEC-2026-0369,
+  RUSTSEC-2026-0429, RUSTSEC-2026-0545 and RUSTSEC-2026-0548 no longer apply to
+  the resolved `zip`. RUSTSEC-2026-0546, RUSTSEC-2026-0547 and
+  RUSTSEC-2025-0168 are resolved by the same upgrade.
+- Regression tests: extraction never applies SUID/SGID/sticky bits from an
+  archive, and a symlink entry with a ZIP64 huge declared size is rejected
+  before any size-based allocation.
+
+### Compatibility
+
+- ZMD archive format unchanged. Archives written by 0.1.0 are read by 0.1.1
+  and archives written by 0.1.1 are read by 0.1.0 (verified for a multi-disc
+  archive with companions, documents and metadata).
+- Public Rust API and C ABI unchanged; no source changes were needed beyond
+  adapting to `ZipFile::name()` returning a `Result` in `zip` 9.
+
 ## [0.1.0] - unreleased
 
 First reference implementation of the ZMD `0.1.0-draft` specification.

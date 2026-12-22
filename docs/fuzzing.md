@@ -49,4 +49,14 @@ regression fixture was needed. An earlier short run of
 `read_range` used the per-operation limits); the target was corrected to open a
 second archive with those limits, and no library defect was involved.
 
+### v0.1.1 dependency update
+
+After upgrading `zip` to 9.7.3, all six registered targets were run bounded
+(2,000 runs each, `-max_total_time=25`): `open_archive`, `manifest`,
+`manifest_paths`, `fuzz_entry_reader`, `fuzz_random_access` and
+`fuzz_extraction_limits`. 0 crashes, 0 timeouts, 0 OOM. `fixture.rs` is a
+shared helper, not a registered `[[bin]]` target. These short runs are a smoke
+check for the dependency change, not a replacement for the 15-minute runs
+above.
+
 This is bounded evidence, not a proof of absence.

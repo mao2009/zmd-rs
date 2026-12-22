@@ -280,6 +280,73 @@ fn extraction_writes_only_inside_destination() {
 
 #[test]
 #[cfg(unix)]
+fn extraction_does_not_apply_privileged_mode_bits() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // RUSTSEC-2026-0367: a malicious archive can carry SUID/SGID/sticky bits in
+    // its external attributes. The ZMD extractor writes regular files and must
+    // never reproduce them.
+    let data = sample_bytes(64);
+    let mut bytes = build(
+        manifest(vec![media("disc1", "media/disc1.bin", "iso")]),
+        &[
+            ("media/disc1.bin", &data, EntryRole::Media),
+            ("assets/evil.bin", b"payload", EntryRole::Asset),
+        ],
+    );
+    set_external_attr(&mut bytes, "assets/evil.bin", 0o104755 << 16);
+
+    let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+    // The archive really carries the privileged bits; otherwise this test
+    // would not prove anything. Read them from the raw central directory: the
+    // zip crate itself masks them since 9.0.0.
+    let declared = archive
+        .audit()
+        .entry("assets/evil.bin")
+        .unwrap()
+        .external_attributes
+        >> 16;
+    assert_eq!(declared & 0o7000, 0o4000, "fixture lost its bits");
+
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("out");
+    extract_all(&mut archive, &dest, &ExtractOptions::default()).unwrap();
+    let mode = std::fs::metadata(dest.join("assets/evil.bin"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(
+        mode & 0o7000,
+        0,
+        "setuid/setgid/sticky must not be applied: {mode:o}"
+    );
+}
+
+/// Overwrite the external attributes of one central-directory entry.
+#[cfg(unix)]
+fn set_external_attr(bytes: &mut [u8], name: &str, attr: u32) {
+    let mut pos = 0;
+    while let Some(i) = bytes[pos..]
+        .windows(4)
+        .position(|w| w == 0x0201_4b50u32.to_le_bytes())
+    {
+        let hdr = pos + i;
+        let name_len = u16::from_le_bytes([bytes[hdr + 28], bytes[hdr + 29]]) as usize;
+        let entry = &bytes[hdr + 46..hdr + 46 + name_len];
+        if entry == name.as_bytes() {
+            // Mark the entry as made on Unix so the ZIP reader reports the
+            // external attributes as a Unix mode, then set the mode.
+            bytes[hdr + 4..hdr + 6].copy_from_slice(&0x031Eu16.to_le_bytes());
+            bytes[hdr + 38..hdr + 42].copy_from_slice(&attr.to_le_bytes());
+            return;
+        }
+        pos = hdr + 4;
+    }
+    panic!("entry {name} not found in central directory");
+}
+
+#[test]
+#[cfg(unix)]
 fn extraction_refuses_symlink_parent() {
     let data = sample_bytes(100);
     let bytes = build(

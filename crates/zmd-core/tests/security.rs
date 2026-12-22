@@ -27,6 +27,8 @@ struct MiniEntry {
     compressed_override: Option<u32>,
     /// Override uncompressed size in both headers.
     uncompressed_override: Option<u32>,
+    /// Emit a ZIP64 extra field declaring this size for both sizes.
+    zip64_size: Option<u64>,
 }
 
 impl MiniEntry {
@@ -42,6 +44,32 @@ impl MiniEntry {
             crc_override: None,
             compressed_override: None,
             uncompressed_override: None,
+            zip64_size: None,
+        }
+    }
+
+    fn sizes(&self) -> (u32, u32) {
+        match self.zip64_size {
+            Some(_) => (u32::MAX, u32::MAX),
+            None => (
+                self.compressed_override.unwrap_or(self.data.len() as u32),
+                self.uncompressed_override.unwrap_or(self.data.len() as u32),
+            ),
+        }
+    }
+
+    /// ZIP64 extended-information extra field (uncompressed, compressed).
+    fn extra(&self) -> Vec<u8> {
+        match self.zip64_size {
+            Some(size) => {
+                let mut v = Vec::new();
+                v.extend_from_slice(&0x0001u16.to_le_bytes());
+                v.extend_from_slice(&16u16.to_le_bytes());
+                v.extend_from_slice(&size.to_le_bytes());
+                v.extend_from_slice(&size.to_le_bytes());
+                v
+            }
+            None => Vec::new(),
         }
     }
 }
@@ -59,6 +87,8 @@ fn mini_zip(entries: &[MiniEntry], eocd_entries_override: Option<u16>) -> Vec<u8
         offsets.push(out.len() as u32);
         let crc = e.crc_override.unwrap_or_else(|| crc32(e.data));
         let local_name = e.local_name.unwrap_or(e.name).as_bytes();
+        let (compressed, uncompressed) = e.sizes();
+        let extra = e.extra();
         out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
         out.extend_from_slice(&20u16.to_le_bytes());
         out.extend_from_slice(&e.flags.to_le_bytes());
@@ -66,25 +96,20 @@ fn mini_zip(entries: &[MiniEntry], eocd_entries_override: Option<u16>) -> Vec<u8
         out.extend_from_slice(&0u16.to_le_bytes()); // time
         out.extend_from_slice(&0x21u16.to_le_bytes()); // date 1980-01-01
         out.extend_from_slice(&crc.to_le_bytes());
-        out.extend_from_slice(
-            &e.compressed_override
-                .unwrap_or(e.data.len() as u32)
-                .to_le_bytes(),
-        );
-        out.extend_from_slice(
-            &e.uncompressed_override
-                .unwrap_or(e.data.len() as u32)
-                .to_le_bytes(),
-        );
+        out.extend_from_slice(&compressed.to_le_bytes());
+        out.extend_from_slice(&uncompressed.to_le_bytes());
         out.extend_from_slice(&(local_name.len() as u16).to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(extra.len() as u16).to_le_bytes());
         out.extend_from_slice(local_name);
+        out.extend_from_slice(&extra);
         out.extend_from_slice(e.data);
     }
     let cd_start = out.len() as u32;
     for (i, e) in entries.iter().enumerate() {
         let crc = e.crc_override.unwrap_or_else(|| crc32(e.data));
         let name = e.name.as_bytes();
+        let (compressed, uncompressed) = e.sizes();
+        let extra = e.extra();
         out.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
         out.extend_from_slice(&0x031Eu16.to_le_bytes()); // made by unix
         out.extend_from_slice(&20u16.to_le_bytes());
@@ -93,24 +118,17 @@ fn mini_zip(entries: &[MiniEntry], eocd_entries_override: Option<u16>) -> Vec<u8
         out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&0x21u16.to_le_bytes());
         out.extend_from_slice(&crc.to_le_bytes());
-        out.extend_from_slice(
-            &e.compressed_override
-                .unwrap_or(e.data.len() as u32)
-                .to_le_bytes(),
-        );
-        out.extend_from_slice(
-            &e.uncompressed_override
-                .unwrap_or(e.data.len() as u32)
-                .to_le_bytes(),
-        );
+        out.extend_from_slice(&compressed.to_le_bytes());
+        out.extend_from_slice(&uncompressed.to_le_bytes());
         out.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes()); // extra
+        out.extend_from_slice(&(extra.len() as u16).to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes()); // comment
         out.extend_from_slice(&0u16.to_le_bytes()); // disk
         out.extend_from_slice(&0u16.to_le_bytes()); // internal
         out.extend_from_slice(&e.external_attr.to_le_bytes());
         out.extend_from_slice(&e.local_offset_override.unwrap_or(offsets[i]).to_le_bytes());
         out.extend_from_slice(name);
+        out.extend_from_slice(&extra);
     }
     let cd_size = out.len() as u32 - cd_start;
     let count = eocd_entries_override.unwrap_or(entries.len() as u16);
@@ -170,6 +188,20 @@ fn absolute_path_rejected() {
 fn symlink_entry_rejected() {
     let mut e = MiniEntry::file("link", b"/etc/passwd");
     e.external_attr = 0o120777 << 16;
+    let bytes = mini_zip(&[e], None);
+    let err = open(bytes).err().unwrap();
+    assert!(matches!(err, ZmdError::UnsafePath { .. }), "{err:?}");
+}
+
+#[test]
+fn symlink_with_zip64_huge_declared_size_is_rejected() {
+    // RUSTSEC-2026-0429: zip's extract() preallocated a symlink-target buffer
+    // from the attacker-controlled declared size. zmd-rs never calls that API,
+    // and the audit rejects the symlink from the central directory before any
+    // size-based allocation happens.
+    let mut e = MiniEntry::file("link", b"");
+    e.external_attr = 0o120777 << 16;
+    e.zip64_size = Some(1 << 62);
     let bytes = mini_zip(&[e], None);
     let err = open(bytes).err().unwrap();
     assert!(matches!(err, ZmdError::UnsafePath { .. }), "{err:?}");
