@@ -109,7 +109,7 @@ cc -I crates/zmd-ffi/include crates/zmd-ffi/tests/c_abi_test.c \
 ./c_abi_test game.zmd media/disc1.bin
 ```
 
-The ABI is experimental in 0.1.0. See `docs/ffi.md`.
+The ABI is experimental in the 0.1.x series. See `docs/ffi.md`.
 
 ## Platform support
 

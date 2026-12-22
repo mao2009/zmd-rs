@@ -14,8 +14,9 @@ level, and the `deny.toml` advisory ignores are removed.
 
 - `zip` 2.6.1 -> 9.7.3. 9.7.3 is the newest 9.x release that keeps the
   workspace MSRV of Rust 1.88 (9.8.0 and later require 1.89).
-  `default-features = false, features = ["deflate"]` is unchanged, so AES,
-  bzip2, lzma, zstd, xz, ppmd and deflate64 remain disabled.
+  `default-features = false` is unchanged and the DEFLATE feature is narrowed
+  from `deflate` to `deflate-flate2-zlib-rs` (drops the unused zopfli
+  compressor). AES, bzip2, lzma, zstd, xz, ppmd and deflate64 remain disabled.
 - `deny.toml` no longer ignores any `zip` advisory; `cargo deny check` passes
   with an empty ignore list.
 - Documentation records the advisory analysis, reachability and residual risk
@@ -25,8 +26,8 @@ level, and the `deny.toml` advisory ignores are removed.
 
 - RUSTSEC-2026-0367, RUSTSEC-2026-0368, RUSTSEC-2026-0369,
   RUSTSEC-2026-0429, RUSTSEC-2026-0545 and RUSTSEC-2026-0548 no longer apply to
-  the resolved `zip`. RUSTSEC-2026-0546, RUSTSEC-2026-0547 and
-  RUSTSEC-2025-0168 are resolved by the same upgrade.
+  the resolved `zip`. (RUSTSEC-2026-0546, RUSTSEC-2026-0547 and
+  RUSTSEC-2025-0168 were already outside their affected ranges for 2.6.1.)
 - Regression tests: extraction never applies SUID/SGID/sticky bits from an
   archive, and a symlink entry with a ZIP64 huge declared size is rejected
   before any size-based allocation.
@@ -36,8 +37,11 @@ level, and the `deny.toml` advisory ignores are removed.
 - ZMD archive format unchanged. Archives written by 0.1.0 are read by 0.1.1
   and archives written by 0.1.1 are read by 0.1.0 (verified for a multi-disc
   archive with companions, documents and metadata).
-- Public Rust API and C ABI unchanged; no source changes were needed beyond
-  adapting to `ZipFile::name()` returning a `Result` in `zip` 9.
+- ZMD's own Rust API signatures and the C ABI are unchanged; the only source
+  change was adapting to `ZipFile::name()` returning a `Result` in `zip` 9.
+  `zip` types are still exposed through `WriteOptions::timestamp`,
+  `ZmdError::Zip` and `ZmdArchive::into_zip`, so code that names those types
+  may need a small update for the `zip` major version.
 
 ## [0.1.0] - unreleased
 

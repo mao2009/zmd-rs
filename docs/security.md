@@ -164,8 +164,9 @@ advisory ignore list: advisories ok, bans ok, licenses ok, sources ok.
 
 RUSTSEC-2026-0546 (extraction through symlinks), RUSTSEC-2026-0547
 (`legacy-zip` preallocation) and RUSTSEC-2025-0168 (extraction path
-canonicalization) are also resolved by the same upgrade; `legacy-zip` is not
-enabled and the extraction APIs are not used.
+canonicalization) were already outside their affected ranges for 2.6.1, so
+they were never applicable here; `legacy-zip` is not enabled and the
+extraction APIs are not used.
 
 Reachability was assessed per advisory across the reader, bounded random
 access, extraction, writer/editor, CLI and C ABI. None of the six is reachable
@@ -180,9 +181,11 @@ not included. No known advisory applies to 9.7.3. Moving to the latest 9.x is
 an MSRV decision, tracked as follow-up.
 
 Downstream consumers (`RePlay3DO`, `OpenDumper`) inherit the fix by updating
-`zmd-core` to 0.1.1 once it is published. The public API and C ABI are
-unchanged, so no code change is expected on their side. This release does not
-assume that v0.1.1 is already published.
+`zmd-core` to 0.1.1 once it is published. ZMD's own API signatures and the C
+ABI are unchanged, so no code change is expected for typical consumers; code
+that names `zip` types exposed by `WriteOptions::timestamp`, `ZmdError::Zip`
+or `ZmdArchive::into_zip` may need a small update for the `zip` major version.
+This release does not assume that v0.1.1 is already published.
 
 ## Reporting vulnerabilities
 

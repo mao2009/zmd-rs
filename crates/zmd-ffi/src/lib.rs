@@ -4,8 +4,8 @@
 //!
 //! The ABI is intentionally small: version, open/close, probe/manifest/media
 //! enumeration, and bounded random access to STORE entries. It is designed for
-//! C/C++ emulators and frontends. The ABI is **experimental** in 0.1.0 and may
-//! change.
+//! C/C++ emulators and frontends. The ABI is **experimental** in the 0.1.x
+//! series and may change.
 //!
 //! Ownership rules:
 //! - `zmd_archive_open` returns an archive handle that must be released with

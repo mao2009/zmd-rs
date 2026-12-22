@@ -1,6 +1,6 @@
 # C ABI (`libzmd`)
 
-The C ABI is **experimental** in 0.1.0. It is intentionally small: version
+The C ABI is **experimental** in the 0.1.x series. It is intentionally small: version
 information, archive open/close, probe/manifest/media/entry-name enumeration,
 and bounded random access to STORE entries. It is designed for C/C++
 emulators and frontends (including a future libretro VFS integration).

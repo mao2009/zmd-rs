@@ -109,7 +109,7 @@ cc -I crates/zmd-ffi/include crates/zmd-ffi/tests/c_abi_test.c \
 ./c_abi_test game.zmd media/disc1.bin
 ```
 
-ABIは0.1.0では実験的である。`docs/ffi.md` を参照。
+ABIは0.1.x系では実験的である。`docs/ffi.md` を参照。
 
 ## プラットフォーム対応
 

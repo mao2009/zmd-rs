@@ -279,6 +279,42 @@ fn extraction_writes_only_inside_destination() {
 }
 
 #[test]
+fn reads_archive_written_by_v0_1_0() {
+    // Compatibility fixture written by zmdtool 0.1.0 (zip 2.6.1).
+    // See tests/fixtures/README.md.
+    let bytes = include_bytes!("../../../tests/fixtures/zmd-v0.1.0-multidisc.zmd");
+    let mut archive =
+        ZmdArchive::from_source(Cursor::new(bytes.to_vec()), Limits::default()).unwrap();
+    let probe = archive.probe();
+    assert_eq!(probe.platform, "3do");
+    assert_eq!(probe.media_count, 2);
+    assert_eq!(probe.title, "Compat Game");
+    assert_eq!(
+        probe.titles.get("ja").map(String::as_str),
+        Some("互換ゲーム")
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let report = extract_all(&mut archive, &out, &ExtractOptions::default()).unwrap();
+    assert_eq!(report.files.len(), 5); // manifest + 4 entries
+
+    let payload = |n: usize| -> Vec<u8> { (0..n).map(|i| ((i * 37 + 11) % 251) as u8).collect() };
+    for (name, len) in [
+        ("media/disc1.bin", 4096),
+        ("media/disc1.cue", 100),
+        ("media/disc2.bin", 2048),
+        ("docs/manual.txt", 30),
+    ] {
+        assert_eq!(
+            std::fs::read(out.join(name)).unwrap(),
+            payload(len),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 #[cfg(unix)]
 fn extraction_does_not_apply_privileged_mode_bits() {
     use std::os::unix::fs::PermissionsExt;

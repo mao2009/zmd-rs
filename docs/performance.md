@@ -192,13 +192,14 @@ three runs per build, median per run):
 
 | Measurement | v0.1.0 (`zip` 2.6.1) | v0.1.1 (`zip` 9.7.3) |
 | --- | ---: | ---: |
-| Archive open | 150-211 µs | 137-209 µs |
-| Sequential ZMD read (64 MiB) | 4.48-4.60 ms | 4.51-4.58 ms |
-| 2048 B persistent handle | 2.61-2.63 ms | 2.59-2.64 ms |
-| 1 MiB persistent handle | 4.17-4.21 ms | 4.07-4.17 ms |
+| Archive open | 150-211 µs | 129-141 µs |
+| Sequential ZMD read (64 MiB) | 4.48-4.60 ms | 4.45-4.58 ms |
+| 2048 B persistent handle | 2.61-2.63 ms | 2.61-2.66 ms |
+| 1 MiB persistent handle | 4.17-4.21 ms | 4.05-4.18 ms |
 
 Ranges are run-to-run spread. Every difference is inside that spread, so no
 performance regression is attributed to the upgrade; the STORE random-access
 and persistent-handle paths are at parity. RSS after the reads was 4964 KiB
-(v0.1.0) and 5372 KiB (v0.1.1); the constant difference is code size, not
-media-proportional growth.
+(v0.1.0) and 4644-4760 KiB (v0.1.1): no media-proportional growth, and the
+slightly smaller footprint follows from narrowing the DEFLATE feature (no
+zopfli).

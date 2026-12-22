@@ -28,13 +28,14 @@ for the per-advisory reachability analysis.
 
 ## zip crate evaluation
 
-Configuration: `default-features = false, features = ["deflate"]`. This avoids
-unused crypto/extra codecs and reduces attack surface. The trade-off is that
+Configuration: `default-features = false, features = ["deflate-flate2-zlib-rs"]`.
+This avoids unused crypto/extra codecs and the zopfli compressor, and reduces
+attack surface. The trade-off is that
 only STORE and DEFLATE are readable, which is exactly what ZMD allows.
 
 | Capability | Finding | How zmd-rs handles it |
 | --- | --- | --- |
-| STORE data start | `ZipFile::data_start()` returns the absolute data offset; `ZipArchive::by_index_seek` returns a `ZipFileSeek` with a `SeekableTake`. | Used for bounded random access. |
+| STORE data start | The central directory plus local header give the absolute data offset; `ZipArchive::by_index_seek` returns a `ZipFileSeek` with a `SeekableTake`. | `zip_audit` records `AuditEntry::data_start`; bounded random access uses the `by_index_seek` handle. |
 | ZIP64 | Read and write supported (EOCD64, ZIP64 extra fields, forced ZIP64). | Verified with forced ZIP64 and a >4 GiB entry/archive. |
 | >4 GiB offsets | 64-bit offsets throughout. | >4 GiB test reads across the 4 GiB boundary. |
 | Entry boundaries | `SeekableTake` caps reads at the entry length; seeks clamp. | `EntryReader` validates seek targets itself instead of relying on clamping. |
