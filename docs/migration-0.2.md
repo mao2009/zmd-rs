@@ -58,6 +58,8 @@ match err {
 After:
 
 ```rust
+use zmd_core::ZipError;
+
 match err {
     ZmdError::Zip(ZipError::FileNotFound) => ...,
     ZmdError::Zip(ZipError::InvalidArchive(msg)) => ...,

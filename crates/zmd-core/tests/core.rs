@@ -9,7 +9,7 @@ use zmd_core::manifest::{Game, Manifest, Media};
 use zmd_core::reader::ZmdArchive;
 use zmd_core::verify::{verify_archive, verify_entry};
 use zmd_core::writer::{EntryRole, Timestamp, WriteOptions, ZmdWriter};
-use zmd_core::{Limits, ZmdError};
+use zmd_core::{Limits, ZipError, ZmdError};
 
 fn media(id: &str, entry: &str, format: &str) -> Media {
     Media {
@@ -116,6 +116,84 @@ fn timestamp_is_validated_and_never_rounded() {
     assert!(Timestamp::new(1980, 1, 1, 0, 0, 1).is_none());
     assert!(Timestamp::new(1980, 1, 1, 0, 0, 59).is_none());
     assert!(Timestamp::new(1980, 1, 1, 0, 0, 60).is_none());
+}
+
+#[test]
+fn writer_records_the_requested_timestamp() {
+    let write = |timestamp| {
+        let mut writer = ZmdWriter::new(
+            Cursor::new(Vec::new()),
+            manifest(vec![media("disc1", "media/disc1.bin", "iso")]),
+            WriteOptions {
+                timestamp,
+                ..WriteOptions::default()
+            },
+        )
+        .unwrap();
+        writer
+            .add_entry(
+                "media/disc1.bin",
+                b"x".as_slice(),
+                Some(1),
+                EntryRole::Media,
+            )
+            .unwrap();
+        writer.finish().unwrap().1.into_inner()
+    };
+
+    // Explicit timestamp: 2024-05-01 12:00:00 in DOS date/time.
+    let (date, time) = dos_datetime(
+        &write(Some(Timestamp::new(2024, 5, 1, 12, 0, 0).unwrap())),
+        "media/disc1.bin",
+    );
+    assert_eq!(date, ((2024 - 1980) << 9) | (5 << 5) | 1);
+    assert_eq!(time, 12 << 11);
+
+    // Default remains the reproducible DOS epoch.
+    let (date, time) = dos_datetime(&write(None), "media/disc1.bin");
+    assert_eq!((date, time), (0x21, 0));
+}
+
+/// DOS date and time fields of one central-directory entry.
+fn dos_datetime(bytes: &[u8], name: &str) -> (u16, u16) {
+    let mut pos = 0;
+    while let Some(i) = bytes[pos..]
+        .windows(4)
+        .position(|w| w == 0x0201_4b50u32.to_le_bytes())
+    {
+        let hdr = pos + i;
+        let name_len = u16::from_le_bytes([bytes[hdr + 28], bytes[hdr + 29]]) as usize;
+        if &bytes[hdr + 46..hdr + 46 + name_len] == name.as_bytes() {
+            let time = u16::from_le_bytes([bytes[hdr + 12], bytes[hdr + 13]]);
+            let date = u16::from_le_bytes([bytes[hdr + 14], bytes[hdr + 15]]);
+            return (date, time);
+        }
+        pos = hdr + 4;
+    }
+    panic!("entry {name} not found in central directory");
+}
+
+#[test]
+fn malformed_archive_reports_structured_zip_error() {
+    let err = ZmdArchive::from_source(Cursor::new(b"not a zip".to_vec()), Limits::default())
+        .err()
+        .unwrap();
+    match err {
+        ZmdError::Zip(ZipError::InvalidArchive(message)) => assert!(!message.is_empty()),
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
+#[test]
+fn zip_error_keeps_message_and_source() {
+    let io = std::io::Error::other("boom");
+    let error = ZipError::Io(io);
+    assert_eq!(error.to_string(), "i/o error: boom");
+    assert!(std::error::Error::source(&error).is_some());
+    assert_eq!(
+        ZipError::FileNotFound.to_string(),
+        "specified file not found in archive"
+    );
 }
 
 #[test]
