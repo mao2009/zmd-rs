@@ -42,7 +42,8 @@ level, and the `deny.toml` advisory ignores are removed.
   change was adapting to `ZipFile::name()` returning a `Result` in `zip` 9.
   `zip` types are still exposed through `WriteOptions::timestamp`,
   `ZmdError::Zip` and `ZmdArchive::into_zip`, so code that names those types
-  may need a small update for the `zip` major version.
+  may need a small update for the `zip` major version. Full separation of the
+  public API from `zip` types is planned for v0.2.0.
 
 ## [0.1.0] - unreleased
 

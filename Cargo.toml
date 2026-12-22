@@ -18,6 +18,6 @@ sha2 = "0.10"
 crc32fast = "1"
 # 9.7.3 is the newest 9.x that keeps the workspace MSRV (1.88); 9.8.0+ needs
 # 1.89. Every known zip advisory is patched at >= 9.0.5 (see docs/dependencies.md).
-zip = { version = "9.7.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "~9.7.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tempfile = "3"
 clap = { version = "4", features = ["derive"] }

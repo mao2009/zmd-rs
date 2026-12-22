@@ -336,35 +336,44 @@ fn extraction_does_not_apply_privileged_mode_bits() {
         manifest(vec![media("disc1", "media/disc1.bin", "iso")]),
         &[
             ("media/disc1.bin", &data, EntryRole::Media),
-            ("assets/evil.bin", b"payload", EntryRole::Asset),
+            ("assets/suid.bin", b"payload", EntryRole::Asset),
+            ("assets/sgid.bin", b"payload", EntryRole::Asset),
+            ("assets/sticky.bin", b"payload", EntryRole::Asset),
         ],
     );
-    set_external_attr(&mut bytes, "assets/evil.bin", 0o104755 << 16);
+    // SUID, SGID and sticky, one entry each.
+    for (name, mode) in [
+        ("assets/suid.bin", 0o104755),
+        ("assets/sgid.bin", 0o102755),
+        ("assets/sticky.bin", 0o101755),
+    ] {
+        set_external_attr(&mut bytes, name, mode << 16);
+    }
 
     let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
-    // The archive really carries the privileged bits; otherwise this test
-    // would not prove anything. Read them from the raw central directory: the
-    // zip crate itself masks them since 9.0.0.
-    let declared = archive
-        .audit()
-        .entry("assets/evil.bin")
-        .unwrap()
-        .external_attributes
-        >> 16;
-    assert_eq!(declared & 0o7000, 0o4000, "fixture lost its bits");
-
     let dir = tempfile::tempdir().unwrap();
     let dest = dir.path().join("out");
     extract_all(&mut archive, &dest, &ExtractOptions::default()).unwrap();
-    let mode = std::fs::metadata(dest.join("assets/evil.bin"))
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(
-        mode & 0o7000,
-        0,
-        "setuid/setgid/sticky must not be applied: {mode:o}"
-    );
+    for (name, bit) in [
+        ("assets/suid.bin", 0o4000),
+        ("assets/sgid.bin", 0o2000),
+        ("assets/sticky.bin", 0o1000),
+    ] {
+        // The archive really carries the bit; otherwise this test would not
+        // prove anything. Read it from the raw central directory: the zip
+        // crate itself masks these bits since 9.0.0.
+        let declared = archive.audit().entry(name).unwrap().external_attributes >> 16;
+        assert_eq!(declared & 0o7000, bit, "{name}: fixture lost its bits");
+        let mode = std::fs::metadata(dest.join(name))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode & 0o7000,
+            0,
+            "{name}: setuid/setgid/sticky must not be applied: {mode:o}"
+        );
+    }
 }
 
 /// Overwrite the external attributes of one central-directory entry.

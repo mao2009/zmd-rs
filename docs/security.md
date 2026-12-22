@@ -175,6 +175,14 @@ stream API, AES decryption, or `legacy-zip`, none of which zmd-rs enables or
 calls. The upgrade removes the dependency-level finding anyway, so no advisory
 is ignored or suppressed.
 
+This statement covers zmd-core's own processing paths. A downstream that takes
+the raw ZIP reader from `ZmdArchive::into_zip()` (or otherwise names the `zip`
+types exposed by `WriteOptions::timestamp` or `ZmdError::Zip`) and calls
+`zip`'s extraction, stream or AES APIs directly is using the `zip` crate on its
+own; its exposure is governed by the resolved `zip` version, not by zmd-core's
+audit. v0.1.1 resolves 9.7.3, which is patched for every known advisory. The
+v0.2.0 API-separation work moves these types out of the normal public API.
+
 Residual risk: `zip` 9.7.3 is not the newest 9.x release (9.10.0 requires Rust
 1.89 and the workspace MSRV is 1.88), so later non-security parser fixes are
 not included. No known advisory applies to 9.7.3. Moving to the latest 9.x is

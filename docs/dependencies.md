@@ -52,9 +52,21 @@ only STORE and DEFLATE are readable, which is exactly what ZMD allows.
 
 Version choice: 9.7.3 is the newest 9.x release that supports the workspace
 MSRV of Rust 1.88; 9.8.0 and later require Rust 1.89. It contains every known
-security fix. Why not implement ZIP ourselves: reimplementing ZIP/ZIP64 would
-violate the OSS-reuse principle and add risk; the audit only validates
-structures, it does not duplicate decompression.
+security fix.
+
+The requirement is `~9.7.3`, not `9.7.3` or `*`, on purpose. With the default
+resolver 2 (for example an edition-2021 downstream project on Rust 1.88) Cargo
+does not consider `rust-version` when selecting versions: a fresh downstream
+without a lock file resolved `zip` 9.10.0 and failed with "requires rustc
+1.89". Resolver 3 is MSRV-aware and selects 9.7.3 by itself, but a library
+cannot control a downstream's resolver. `~9.7.3` is the minimal upper bound
+that keeps Rust 1.88 working; it still allows 9.7.x patch releases, including
+future security fixes in that line. A security fix released only in 9.8+
+requires a deliberate MSRV decision (Rust 1.89).
+
+Why not implement ZIP ourselves: reimplementing ZIP/ZIP64 would violate the
+OSS-reuse principle and add risk; the audit only validates structures, it does
+not duplicate decompression.
 
 ## Alternatives considered
 
