@@ -45,7 +45,7 @@ pub mod writer;
 pub mod zip_audit;
 
 pub use edit::{edit_archive, ArchiveEditor, EditOptions, EditReport, EntrySource};
-pub use error::{Result, ZmdError};
+pub use error::{Result, ZipError, ZmdError};
 pub use extract::{extract_all, extract_entry, ExtractOptions, ExtractReport, ExtractedFile};
 pub use limits::Limits;
 pub use manifest::{
@@ -54,4 +54,4 @@ pub use manifest::{
 };
 pub use reader::{DirectEntry, EntryInfo, EntryReader, Method, ProbeInfo, ZmdArchive};
 pub use verify::{verify_archive, verify_entry, EntryDigest, VerifyFailure, VerifyReport};
-pub use writer::{ArchiveWriter, EntryRole, WriteOptions, WriteReport, ZmdWriter};
+pub use writer::{ArchiveWriter, EntryRole, Timestamp, WriteOptions, WriteReport, ZmdWriter};

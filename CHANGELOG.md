@@ -4,13 +4,37 @@ All notable changes are documented here. This project follows
 [Semantic Versioning](https://semver.org/) for the product; the ZMD
 specification has its own version (`0.1.0-draft` at this release).
 
+## [0.2.0] - unreleased
+
+API separation release: the normal `zmd-core` Rust API no longer names types
+from the `zip` crate. It builds on the 0.1.1 security release.
+
+### Changed
+
+- `WriteOptions::timestamp` is `Option<zmd_core::Timestamp>` instead of
+  `Option<zip::DateTime>`. `Timestamp` is a ZMD-owned, validated DOS/ZIP
+  timestamp (local wall-clock, two-second precision, 1980..=2107); conversion
+  to the ZIP type happens inside zmd-core.
+- `ZmdError::Zip` now carries `zmd_core::ZipError` instead of
+  `zip::result::ZipError`. `ZipError` keeps the structured classification
+  (I/O, invalid archive, unsupported archive, file not found, invalid
+  password, unsupported method, size limit) and the same message text.
+- `impl From<zip::result::ZipError> for ZmdError` was removed.
+- `ZmdArchive::into_zip()` is behind the non-default `raw-zip` feature and is
+  documented as an extension API outside the compatibility guarantees.
+
+### Compatibility
+
+- ZMD archive format and C ABI unchanged.
+- Migration guide: `docs/migration-0.2.md`.
+
 ## [0.1.1] - unreleased
 
 Security release: the `zip` dependency is upgraded from 2.6.1 to 9.7.3 so that
 every known RustSec advisory against the crate is resolved at the dependency
 level, and the `deny.toml` advisory ignores are removed.
 
-### Changed
+### Dependency changes
 
 - `zip` 2.6.1 -> 9.7.3. 9.7.3 is the newest 9.x release that keeps the
   workspace MSRV of Rust 1.88 (9.8.0 and later require 1.89).
@@ -32,7 +56,7 @@ level, and the `deny.toml` advisory ignores are removed.
   archive, and a symlink entry with a ZIP64 huge declared size is rejected
   before any size-based allocation.
 
-### Compatibility
+### Compatibility notes
 
 - ZMD archive format unchanged. Archives written by 0.1.0 are read by 0.1.1
   (automated fixture test) and archives written by 0.1.1 are read by 0.1.0

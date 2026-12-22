@@ -127,7 +127,7 @@ impl<'a, R: Read + Seek> Bounded<'a, R> {
 }
 
 fn malformed(detail: &'static str) -> ZmdError {
-    ZmdError::Zip(zip::result::ZipError::InvalidArchive(
+    ZmdError::from_zip(zip::result::ZipError::InvalidArchive(
         std::borrow::Cow::Borrowed(detail),
     ))
 }

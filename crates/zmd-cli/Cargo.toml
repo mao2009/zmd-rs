@@ -13,7 +13,7 @@ name = "zmdtool"
 path = "src/main.rs"
 
 [dependencies]
-zmd-core = { path = "../zmd-core", version = "0.1.1" }
+zmd-core = { path = "../zmd-core", version = "0.2.0" }
 clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

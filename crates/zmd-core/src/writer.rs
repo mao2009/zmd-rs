@@ -46,6 +46,104 @@ impl EntryRole {
     }
 }
 
+/// Timestamp recorded in ZIP headers.
+///
+/// A ZMD-owned value type, so callers do not depend on the `zip` crate. Like
+/// the ZIP/DOS field it represents a local wall-clock time without a timezone,
+/// with two-second resolution, in the range 1980-01-01 through 2107-12-31.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Timestamp {
+    year: u16,
+    month: u8,
+    day: u8,
+    hour: u8,
+    minute: u8,
+    second: u8,
+}
+
+impl Timestamp {
+    /// The DOS epoch, 1980-01-01 00:00:00, used for reproducible archives.
+    pub fn dos_epoch() -> Self {
+        Self {
+            year: 1980,
+            month: 1,
+            day: 1,
+            hour: 0,
+            minute: 0,
+            second: 0,
+        }
+    }
+
+    /// Build a timestamp from calendar components.
+    ///
+    /// Returns `None` for values the ZIP field cannot represent exactly:
+    /// out-of-range components, an odd second, or second 59/60. Nothing is
+    /// silently rounded.
+    pub fn new(year: u16, month: u8, day: u8, hour: u8, minute: u8, second: u8) -> Option<Self> {
+        DateTime::from_date_and_time(year, month, day, hour, minute, second).ok()?;
+        if second > 58 || !second.is_multiple_of(2) {
+            return None;
+        }
+        Some(Self {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+        })
+    }
+
+    /// Calendar year.
+    pub fn year(&self) -> u16 {
+        self.year
+    }
+
+    /// Month (1-12).
+    pub fn month(&self) -> u8 {
+        self.month
+    }
+
+    /// Day of month.
+    pub fn day(&self) -> u8 {
+        self.day
+    }
+
+    /// Hour (0-23).
+    pub fn hour(&self) -> u8 {
+        self.hour
+    }
+
+    /// Minute (0-59).
+    pub fn minute(&self) -> u8 {
+        self.minute
+    }
+
+    /// Second (even, 0-58).
+    pub fn second(&self) -> u8 {
+        self.second
+    }
+
+    /// Convert to the ZIP layer's type (internal use only).
+    pub(crate) fn to_zip(self) -> DateTime {
+        DateTime::from_date_and_time(
+            self.year,
+            self.month,
+            self.day,
+            self.hour,
+            self.minute,
+            self.second,
+        )
+        .expect("Timestamp only holds validated components")
+    }
+}
+
+impl Default for Timestamp {
+    fn default() -> Self {
+        Self::dos_epoch()
+    }
+}
+
 /// Writer options.
 #[derive(Debug, Clone, Default)]
 pub struct WriteOptions {
@@ -57,7 +155,7 @@ pub struct WriteOptions {
     pub limits: Limits,
     /// Modification time recorded in the ZIP headers. `None` uses the DOS
     /// epoch (1980-01-01) for reproducible archives.
-    pub timestamp: Option<DateTime>,
+    pub timestamp: Option<Timestamp>,
     /// Force ZIP64 records even for small entries.
     pub force_zip64: bool,
 }
@@ -148,10 +246,7 @@ impl<W: Write + Seek> ZmdWriter<W> {
                 Some(size) => size >= u32::MAX as u64 - 1024,
                 None => true,
             };
-        let timestamp = self
-            .options
-            .timestamp
-            .unwrap_or_else(|| DateTime::from_date_and_time(1980, 1, 1, 0, 0, 0).unwrap());
+        let timestamp = self.options.timestamp.unwrap_or_default().to_zip();
         (
             SimpleFileOptions::default()
                 .compression_method(zip_method)
@@ -198,7 +293,9 @@ impl<W: Write + Seek> ZmdWriter<W> {
             return Err(ZmdError::DuplicateEntry(name.to_string()));
         }
         let (options, actual_method) = self.file_options(role, size_hint, preferred);
-        self.zip.start_file(name, options)?;
+        self.zip
+            .start_file(name, options)
+            .map_err(ZmdError::from_zip)?;
         let mut buf = vec![0u8; 256 * 1024];
         let mut written = 0u64;
         loop {
@@ -278,13 +375,15 @@ impl<W: Write + Seek> ZmdWriter<W> {
         let manifest_sha256 = hex(&Sha256::digest(manifest_text.as_bytes()));
         let (options, _) =
             self.file_options(EntryRole::Other, Some(manifest_text.len() as u64), None);
-        self.zip.start_file(MANIFEST_ENTRY, options)?;
+        self.zip
+            .start_file(MANIFEST_ENTRY, options)
+            .map_err(ZmdError::from_zip)?;
         self.zip.write_all(manifest_text.as_bytes())?;
 
         let media_count = self.manifest.media.len();
         let bytes_written = self.entries.iter().map(|e| e.size).sum();
         let entries = std::mem::take(&mut self.entries);
-        let sink = self.zip.finish()?;
+        let sink = self.zip.finish().map_err(ZmdError::from_zip)?;
         Ok((
             WriteReport {
                 entries,

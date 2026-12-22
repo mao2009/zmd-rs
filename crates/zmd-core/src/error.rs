@@ -9,6 +9,75 @@ use std::io;
 /// Result alias used throughout `zmd-core`.
 pub type Result<T> = std::result::Result<T, ZmdError>;
 
+/// Failure reported by the ZIP layer.
+///
+/// Mirrors the `zip` crate's error classification without exposing its type,
+/// so the ZMD public API does not depend on the ZIP backend.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ZipError {
+    /// Underlying I/O failure.
+    #[error("i/o error: {0}")]
+    Io(#[from] io::Error),
+
+    /// The archive is malformed.
+    #[error("invalid Zip archive: {0}")]
+    InvalidArchive(String),
+
+    /// The archive uses an unsupported feature.
+    #[error("unsupported Zip archive: {0}")]
+    UnsupportedArchive(String),
+
+    /// The requested entry is not in the archive.
+    #[error("specified file not found in archive")]
+    FileNotFound,
+
+    /// The supplied password is incorrect.
+    #[error("provided password is incorrect")]
+    InvalidPassword,
+
+    /// The entry uses a compression method the ZIP layer does not support.
+    #[error("compression method not supported: {0}")]
+    CompressionMethodNotSupported(u16),
+
+    /// The declared uncompressed size is above the requested limit.
+    #[error("decompressed size {size} exceeds limit {limit}")]
+    DecompressedSizeLimitExceeded {
+        /// Declared size.
+        size: u128,
+        /// Requested limit.
+        limit: u64,
+    },
+
+    /// A size limit was requested but the declared size is unknown.
+    #[error("decompressed size is unknown, so a size limit cannot be checked")]
+    DecompressedSizeUnknown,
+
+    /// A ZIP-layer failure with no closer classification.
+    #[error("{0}")]
+    Other(String),
+}
+
+impl ZipError {
+    /// Convert a backend error. This is the only place that names its type.
+    pub(crate) fn from_zip(err: zip::result::ZipError) -> Self {
+        use zip::result::ZipError as Z;
+        match err {
+            Z::Io(e) => Self::Io(e),
+            Z::InvalidArchive(m) => Self::InvalidArchive(m.into_owned()),
+            Z::UnsupportedArchive(m) => Self::UnsupportedArchive(m.to_string()),
+            Z::FileNotFound => Self::FileNotFound,
+            Z::InvalidPassword => Self::InvalidPassword,
+            Z::CompressionMethodNotSupported(id) => Self::CompressionMethodNotSupported(id),
+            Z::DecompressedSizeLimitExceeded { size, limit } => {
+                Self::DecompressedSizeLimitExceeded { size, limit }
+            }
+            Z::DecompressedSizeUnknown => Self::DecompressedSizeUnknown,
+            other => Self::Other(other.to_string()),
+        }
+    }
+}
+
 /// All failures reported by `zmd-core`.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -19,7 +88,7 @@ pub enum ZmdError {
 
     /// Failure reported by the ZIP layer.
     #[error("ZIP error: {0}")]
-    Zip(#[from] zip::result::ZipError),
+    Zip(#[from] ZipError),
 
     /// JSON syntax failure.
     #[error("JSON error: {0}")]
@@ -156,4 +225,11 @@ pub enum ZmdError {
     /// Feature not implemented yet (never reported as success).
     #[error("not implemented: {0}")]
     NotImplemented(&'static str),
+}
+
+impl ZmdError {
+    /// Convert a backend ZIP error without exposing its type in the API.
+    pub(crate) fn from_zip(err: zip::result::ZipError) -> Self {
+        Self::Zip(ZipError::from_zip(err))
+    }
 }

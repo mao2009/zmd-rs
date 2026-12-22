@@ -64,6 +64,10 @@ that keeps Rust 1.88 working; it still allows 9.7.x patch releases, including
 future security fixes in that line. A security fix released only in 9.8+
 requires a deliberate MSRV decision (Rust 1.89).
 
+From v0.2.0 the normal `zmd-core` API does not name `zip` types: timestamps use
+`zmd_core::Timestamp`, errors use `zmd_core::ZipError`, and `into_zip` is the
+opt-in `raw-zip` extension feature (see `docs/migration-0.2.md`).
+
 Why not implement ZIP ourselves: reimplementing ZIP/ZIP64 would violate the
 OSS-reuse principle and add risk; the audit only validates structures, it does
 not duplicate decompression.

@@ -138,7 +138,7 @@ impl<R: Read + Seek> ZmdArchive<R> {
     pub fn from_source(mut source: R, limits: Limits) -> Result<Self> {
         let audit = audit(&mut source, &limits)?;
         source.seek(SeekFrom::Start(0))?;
-        let mut zip = ZipArchive::new(source)?;
+        let mut zip = ZipArchive::new(source).map_err(ZmdError::from_zip)?;
         limits.check_entries(zip.len() as u64)?;
         if zip.len() as u64 != audit.entry_count {
             return Err(ZmdError::DuplicateEntry(
@@ -149,8 +149,8 @@ impl<R: Read + Seek> ZmdArchive<R> {
         let mut entries = Vec::with_capacity(zip.len());
         let mut index = HashMap::with_capacity(zip.len());
         for i in 0..zip.len() {
-            let file = zip.by_index(i)?;
-            let name = file.name()?.to_string();
+            let file = zip.by_index(i).map_err(ZmdError::from_zip)?;
+            let name = file.name().map_err(ZmdError::from_zip)?.to_string();
             if file.encrypted() {
                 return Err(ZmdError::Encrypted(name));
             }
@@ -191,7 +191,7 @@ impl<R: Read + Seek> ZmdArchive<R> {
         }
 
         let manifest_text = {
-            let mut file = zip.by_name(MANIFEST_ENTRY)?;
+            let mut file = zip.by_name(MANIFEST_ENTRY).map_err(ZmdError::from_zip)?;
             let mut buf = Vec::with_capacity(manifest_info.size.min(64 * 1024) as usize);
             file.by_ref()
                 .take(limits.max_manifest_bytes + 1)
@@ -349,9 +349,14 @@ impl<R: Read + Seek> ZmdArchive<R> {
         effective.tighten(&limits);
         let inner = match info.method {
             Method::Stored => EntryReaderInner::Stored(StoredEntry {
-                inner: self.zip.by_index_seek(info.index)?,
+                inner: self
+                    .zip
+                    .by_index_seek(info.index)
+                    .map_err(ZmdError::from_zip)?,
             }),
-            Method::Deflated => EntryReaderInner::Deflated(self.zip.by_index(info.index)?),
+            Method::Deflated => EntryReaderInner::Deflated(
+                self.zip.by_index(info.index).map_err(ZmdError::from_zip)?,
+            ),
         };
         Ok(EntryReader {
             name: info.name,
@@ -516,6 +521,11 @@ impl<R: Read + Seek> ZmdArchive<R> {
     }
 
     /// Consume the archive and return the underlying ZIP reader.
+    ///
+    /// Extension API behind the non-default `raw-zip` feature. It exposes a
+    /// `zip` type and is deliberately outside the compatibility guarantees;
+    /// prefer [`Self::open_entry`], [`Self::read_at`] or [`Self::stored_span`].
+    #[cfg(feature = "raw-zip")]
     pub fn into_zip(self) -> ZipArchive<R> {
         self.zip
     }

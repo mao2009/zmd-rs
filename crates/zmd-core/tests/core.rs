@@ -8,7 +8,7 @@ use zmd_core::extract::{extract_all, extract_entry as extract_entry_to_path, Ext
 use zmd_core::manifest::{Game, Manifest, Media};
 use zmd_core::reader::ZmdArchive;
 use zmd_core::verify::{verify_archive, verify_entry};
-use zmd_core::writer::{EntryRole, WriteOptions, ZmdWriter};
+use zmd_core::writer::{EntryRole, Timestamp, WriteOptions, ZmdWriter};
 use zmd_core::{Limits, ZmdError};
 
 fn media(id: &str, entry: &str, format: &str) -> Media {
@@ -96,6 +96,38 @@ fn roundtrip_single_media() {
     let digest = verify_entry(&mut archive, "media/disc1.bin").unwrap();
     assert!(digest.crc_ok);
     assert_eq!(digest.size, data.len() as u64);
+}
+
+#[test]
+fn timestamp_is_validated_and_never_rounded() {
+    assert_eq!(
+        Timestamp::new(1980, 1, 1, 0, 0, 0).unwrap(),
+        Timestamp::default()
+    );
+    assert_eq!(
+        Timestamp::new(2107, 12, 31, 23, 59, 58).unwrap().year(),
+        2107
+    );
+    // Out of the ZIP/DOS range or not a real date.
+    assert!(Timestamp::new(1979, 12, 31, 0, 0, 0).is_none());
+    assert!(Timestamp::new(1980, 2, 30, 0, 0, 0).is_none());
+    assert!(Timestamp::new(1980, 13, 1, 0, 0, 0).is_none());
+    // The field stores two-second steps: reject instead of truncating.
+    assert!(Timestamp::new(1980, 1, 1, 0, 0, 1).is_none());
+    assert!(Timestamp::new(1980, 1, 1, 0, 0, 59).is_none());
+    assert!(Timestamp::new(1980, 1, 1, 0, 0, 60).is_none());
+}
+
+#[test]
+#[cfg(feature = "raw-zip")]
+fn into_zip_extension_api_returns_the_reader() {
+    let bytes = build(
+        manifest(vec![media("disc1", "media/disc1.bin", "iso")]),
+        &[("media/disc1.bin", b"data", EntryRole::Media)],
+    );
+    let archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
+    let zip = archive.into_zip();
+    assert_eq!(zip.len(), 2);
 }
 
 #[test]

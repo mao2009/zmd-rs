@@ -180,8 +180,9 @@ the raw ZIP reader from `ZmdArchive::into_zip()` (or otherwise names the `zip`
 types exposed by `WriteOptions::timestamp` or `ZmdError::Zip`) and calls
 `zip`'s extraction, stream or AES APIs directly is using the `zip` crate on its
 own; its exposure is governed by the resolved `zip` version, not by zmd-core's
-audit. v0.1.1 resolves 9.7.3, which is patched for every known advisory. The
-v0.2.0 API-separation work moves these types out of the normal public API.
+audit. v0.1.1 resolves 9.7.3, which is patched for every known advisory. From
+v0.2.0 the normal public API no longer exposes these types; `into_zip` is an
+opt-in `raw-zip` extension feature and `Timestamp`/`ZipError` are ZMD-owned.
 
 Residual risk: `zip` 9.7.3 is not the newest 9.x release (9.10.0 requires Rust
 1.89 and the workspace MSRV is 1.88), so later non-security parser fixes are

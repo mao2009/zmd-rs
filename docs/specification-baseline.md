@@ -9,7 +9,7 @@
 | Commit date | 2026-12-21 (per upstream commit) |
 | Authoritative text | `spec/en/specification.md` (English) |
 | Informative translation | `spec/ja/specification.md` (Japanese) |
-| Product version | `0.1.1` |
+| Product version | `0.2.0` |
 
 The English specification states that it is authoritative and that
 translations are informative. Any disagreement between this implementation and
@@ -17,7 +17,7 @@ the Japanese text is resolved in favour of the English text.
 
 ## Version distinction
 
-- **Product version `0.1.1`** is the version of the zmd-rs crates and
+- **Product version `0.2.0`** is the version of the zmd-rs crates and
   `zmdtool`.
 - **Specification version `0.1.0-draft`** is the version of the ZMD draft that
   this product implements.
