@@ -282,9 +282,10 @@ fn extraction_writes_only_inside_destination() {
 fn reads_archive_written_by_v0_1_0() {
     // Compatibility fixture written by zmdtool 0.1.0 (zip 2.6.1).
     // See tests/fixtures/README.md.
-    let bytes = include_bytes!("../../../tests/fixtures/zmd-v0.1.0-multidisc.zmd");
-    let mut archive =
-        ZmdArchive::from_source(Cursor::new(bytes.to_vec()), Limits::default()).unwrap();
+    let bytes = decode_hex(include_str!(
+        "../../../tests/fixtures/zmd-v0.1.0-multidisc.zmd.hex"
+    ));
+    let mut archive = ZmdArchive::from_source(Cursor::new(bytes), Limits::default()).unwrap();
     let probe = archive.probe();
     assert_eq!(probe.platform, "3do");
     assert_eq!(probe.media_count, 2);
@@ -312,6 +313,16 @@ fn reads_archive_written_by_v0_1_0() {
             "{name}"
         );
     }
+}
+
+fn decode_hex(text: &str) -> Vec<u8> {
+    let digits: Vec<u8> = text
+        .bytes()
+        .filter(u8::is_ascii_hexdigit)
+        .map(|b| (b as char).to_digit(16).unwrap() as u8)
+        .collect();
+    assert_eq!(digits.len() % 2, 0);
+    digits.chunks(2).map(|p| (p[0] << 4) | p[1]).collect()
 }
 
 #[test]
