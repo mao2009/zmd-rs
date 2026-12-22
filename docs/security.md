@@ -146,22 +146,54 @@ macOS/Android path semantics at runtime. Windows runtime tests run in CI.
 
 ## Dependency advisories
 
-`cargo deny check` (cargo-deny 0.22.3, `deny.toml`) passes: advisories ok, bans
-ok, licenses ok, sources ok. The following RustSec advisories affect `zip`
-2.6.1 (the latest 2.x release) and are ignored in `deny.toml` with explicit
-mitigations:
+`cargo deny check` (cargo-deny 0.22.3, `deny.toml`) passes with an empty
+advisory ignore list: advisories ok, bans ok, licenses ok, sources ok.
 
-| Advisory | Affected API | Mitigation in zmd-rs |
-| --- | --- | --- |
-| RUSTSEC-2026-0367 | `ZipArchive::extract` SUID/SGID preservation | `zip`'s extraction API is not used; zmd-rs extracts itself and applies no archive permissions. |
-| RUSTSEC-2026-0368 | `ZipArchive::extract` symlink targets | The audit rejects symlink entries; extraction uses the symlink-confined code in `extract.rs`. |
-| RUSTSEC-2026-0369 | Permissions applied through symlinks | No archive permissions are applied at all. |
-| RUSTSEC-2026-0429 | Abort on symlink with large declared size during `extract` | Symlink entries are rejected before extraction; `zip`'s extractor is not called. |
-| RUSTSEC-2026-0545 | AES HMAC check (needs `aes-crypto`) | The feature is disabled (`default-features = false`, only `deflate`); encrypted entries are rejected. |
-| RUSTSEC-2026-0548 | `ZipStreamReader` local-header names | `ZipStreamReader` is not used; the audit compares local and central names and rejects mismatches. |
+`zip` is the only dependency in this line with RustSec advisories. v0.1.1 uses
+`zip` 9.7.3, which is above the patched version of every known advisory
+(`>= 9.0.5`):
 
-Upgrading `zip` to a fixed major version is a post-0.1.0 maintenance task; the
-advisories do not affect the code paths used here.
+| Advisory | Affected API | Patched | Exposure in zmd-rs |
+| --- | --- | --- | --- |
+| RUSTSEC-2026-0367 | `ZipArchive::extract` preserves SUID/SGID/sticky bits | >= 9.0.0 | `ZipArchive::extract` is not used. `extract.rs` writes regular files through a temporary file and never applies archive Unix modes (regression test: `extraction_does_not_apply_privileged_mode_bits`). |
+| RUSTSEC-2026-0368 | `ZipArchive::extract` creates symlinks with attacker-controlled targets | >= 9.0.0 | Extraction API not used; the audit rejects symlink entries and `extract.rs` refuses symlinked parents and targets. |
+| RUSTSEC-2026-0369 | Permissions applied through extracted symlinks | >= 9.0.0 | No archive permissions are applied at all. |
+| RUSTSEC-2026-0429 | `extract` aborts on a symlink entry with a huge declared size | >= 9.0.0 | Extraction API not used; symlink entries are rejected by the audit from the central directory before any size-based allocation (regression test: `symlink_with_zip64_huge_declared_size_is_rejected`). |
+| RUSTSEC-2026-0545 | AES entries accepted without checking the HMAC | >= 9.0.0 | `aes-crypto` is disabled (`default-features = false`, only `deflate-flate2-zlib-rs`); encrypted entries are rejected by the reader and the audit. |
+| RUSTSEC-2026-0548 | `ZipStreamReader` extracts under local-header names | >= 9.0.5 | `ZipStreamReader` is not used; the audit compares local and central names, sizes, flags and methods and rejects mismatches. |
+
+RUSTSEC-2026-0546 (extraction through symlinks), RUSTSEC-2026-0547
+(`legacy-zip` preallocation) and RUSTSEC-2025-0168 (extraction path
+canonicalization) were already outside their affected ranges for 2.6.1, so
+they were never applicable here; `legacy-zip` is not enabled and the
+extraction APIs are not used.
+
+Reachability was assessed per advisory across the reader, bounded random
+access, extraction, writer/editor, CLI and C ABI. None of the six is reachable
+from zmd-rs code: the affected entry points are `zip`'s own extraction and
+stream API, AES decryption, or `legacy-zip`, none of which zmd-rs enables or
+calls. The upgrade removes the dependency-level finding anyway, so no advisory
+is ignored or suppressed.
+
+This statement covers zmd-core's own processing paths. A downstream that takes
+the raw ZIP reader from `ZmdArchive::into_zip()` (or otherwise names the `zip`
+types exposed by `WriteOptions::timestamp` or `ZmdError::Zip`) and calls
+`zip`'s extraction, stream or AES APIs directly is using the `zip` crate on its
+own; its exposure is governed by the resolved `zip` version, not by zmd-core's
+audit. v0.1.1 resolves 9.7.3, which is patched for every known advisory. The
+v0.2.0 API-separation work moves these types out of the normal public API.
+
+Residual risk: `zip` 9.7.3 is not the newest 9.x release (9.10.0 requires Rust
+1.89 and the workspace MSRV is 1.88), so later non-security parser fixes are
+not included. No known advisory applies to 9.7.3. Moving to the latest 9.x is
+an MSRV decision, tracked as follow-up.
+
+Downstream consumers (`RePlay3DO`, `OpenDumper`) inherit the fix by updating
+`zmd-core` to 0.1.1 once it is published. ZMD's own API signatures and the C
+ABI are unchanged, so no code change is expected for typical consumers; code
+that names `zip` types exposed by `WriteOptions::timestamp`, `ZmdError::Zip`
+or `ZmdArchive::into_zip` may need a small update for the `zip` major version.
+This release does not assume that v0.1.1 is already published.
 
 ## Reporting vulnerabilities
 

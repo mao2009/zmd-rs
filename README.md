@@ -8,7 +8,7 @@ related documents. It preserves existing media formats (CHD, BIN/CUE, ISO,
 ROM, ...) without conversion and provides bounded random access to stored
 media without extracting the archive.
 
-> **Status:** product version **0.1.0**. This implements the ZMD draft
+> **Status:** product version **0.1.1** (security release). This implements the ZMD draft
 > **0.1.0-draft** (zmd-spec commit
 > `ed669be41c0a029be0ad73a1d1be49ab763722c1`). It is **not** a claim of
 > conformance to a ratified ZMD 1.0.
@@ -109,7 +109,7 @@ cc -I crates/zmd-ffi/include crates/zmd-ffi/tests/c_abi_test.c \
 ./c_abi_test game.zmd media/disc1.bin
 ```
 
-The ABI is experimental in 0.1.0. See `docs/ffi.md`.
+The ABI is experimental in the 0.1.x series. See `docs/ffi.md`.
 
 ## Platform support
 
@@ -127,7 +127,7 @@ Cross-compilation success is not the same as runtime verification. See
 
 - Specification: ZMD `0.1.0-draft` (English text authoritative)
 - zmd-spec commit: `ed669be41c0a029be0ad73a1d1be49ab763722c1`
-- Product version: `0.1.0`
+- Product version: `0.1.1`
 
 Conformance status is tracked in `docs/conformance.md`.
 

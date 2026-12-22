@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/zmd-core", "crates/zmd-cli", "crates/zmd-ffi"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT"
@@ -16,6 +16,8 @@ serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
 sha2 = "0.10"
 crc32fast = "1"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+# 9.7.3 is the newest 9.x that keeps the workspace MSRV (1.88); 9.8.0+ needs
+# 1.89. Every known zip advisory is patched at >= 9.0.5 (see docs/dependencies.md).
+zip = { version = "~9.7.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tempfile = "3"
 clap = { version = "4", features = ["derive"] }

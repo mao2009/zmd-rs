@@ -6,3 +6,6 @@ bytes, handcrafted ZIP structures, temporary directories).
 
 If a binary fixture becomes necessary, it must be synthetic, documented and
 small.
+
+The v0.1.0 compatibility fixture lives next to the test that uses it:
+`crates/zmd-core/tests/fixtures/README.md`.

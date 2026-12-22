@@ -69,14 +69,10 @@ feature-depth = 1
 #db-urls = ["https://github.com/rustsec/advisory-db"]
 # A list of advisory IDs to ignore. Note that ignored advisories will still
 # output a note when they are encountered.
-ignore = [
-    { id = "RUSTSEC-2026-0367", reason = "zip's extraction API is not used; zmd-rs extracts itself and applies no archive permissions" },
-    { id = "RUSTSEC-2026-0368", reason = "zip's extraction API is not used; zmd-rs rejects symlink entries and extracts with its own symlink-confined code" },
-    { id = "RUSTSEC-2026-0369", reason = "zip's extraction API is not used; zmd-rs never applies archive permissions through symlinks" },
-    { id = "RUSTSEC-2026-0429", reason = "zip's extraction API is not used; symlink entries are rejected by the audit before extraction" },
-    { id = "RUSTSEC-2026-0545", reason = "AES support is disabled (zip default-features = false, only deflate); encrypted entries are rejected by the reader and audit" },
-    { id = "RUSTSEC-2026-0548", reason = "ZipStreamReader is not used; zmd-rs uses ZipArchive and its own audit rejects local/central name mismatch" },
-]
+# No zip advisory is ignored: zip >= 9.0.5 patches every known advisory
+# (RUSTSEC-2026-0367/0368/0369/0429/0545/0546/0547/0548 and RUSTSEC-2025-0168).
+# See docs/dependencies.md and docs/security.md.
+ignore = []
 # If this is true, then cargo deny will use the git executable to fetch advisory database.
 # If this is false, then it uses a built-in git library.
 # Setting this to true can be helpful if you have special authentication requirements that cargo-deny does not support.

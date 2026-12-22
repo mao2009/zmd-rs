@@ -150,7 +150,7 @@ impl<R: Read + Seek> ZmdArchive<R> {
         let mut index = HashMap::with_capacity(zip.len());
         for i in 0..zip.len() {
             let file = zip.by_index(i)?;
-            let name = file.name().to_string();
+            let name = file.name()?.to_string();
             if file.encrypted() {
                 return Err(ZmdError::Encrypted(name));
             }
